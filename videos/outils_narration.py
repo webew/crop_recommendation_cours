@@ -55,6 +55,12 @@ FRANCAIS = {
 ANGLAIS = {
     # le cours MLOps (les expressions longues d'abord)
     "git checkout": ("guite tchékaoute", "ɡɪt ˈtʃɛkaʊt"),
+    "Machine Learning Operations": ("machine leurningue opereïcheunse", "məˈʃiːn ˈlɜːrnɪŋ ˌɒpəˈreɪʃənz"),
+    "MLOps": ("èmèlopse", "ɛm ɛl ɒps"),
+    "Data drift": ("deïta drifte", "ˈdeɪtə drɪft"),
+    "data drift": ("deïta drifte", "ˈdeɪtə drɪft"),
+    "Concept drift": ("konncepte drifte", "ˈkɒnsɛpt drɪft"),
+    "concept drift": ("konncepte drifte", "ˈkɒnsɛpt drɪft"),
     "Git": ("guite", "ɡɪt"),
     "git": ("guite", "ɡɪt"),
     "uv.lock": ("youvi-loke", "juː viː lɒk"),
@@ -107,6 +113,7 @@ ANGLAIS = {
 # les mots anglais que la voix lit mal même en anglais : ce qu'elle doit dire à la place (Azure seulement, balise <sub>)
 ALIAS = {
     "SQLite": "S Q L Light",
+    "MLOps": "M L Ops",
     "uv.lock": "U V lock",
     "pyproject": "pie project",
     "VS Code": "V S Code",
