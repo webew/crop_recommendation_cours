@@ -141,6 +141,8 @@ Un modèle n'est jamais terminé. Le monde change, et des **événements** relan
 
 ## Naviguer entre les étapes avec Git
 
+**Vidéo** : [installation et passage d'une étape à l'autre (4 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/installation.mp4)
+
 ### Notions
 
 | Notion | Définition |
@@ -183,6 +185,8 @@ Après `git checkout -f etape-3`, Git affiche un avertissement : `You are in 'de
 
 ## Installation
 
+**Vidéo** : [installation et passage d'une étape à l'autre (4 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/installation.mp4)
+
 ### Prérequis
 
 | Outil | Rôle | Phase |
@@ -191,6 +195,32 @@ Après `git checkout -f etape-3`, Git affiche un avertissement : `You are in 'de
 | [uv](https://docs.astral.sh/uv/) | Python, environnement virtuel, dépendances | 1 |
 | [VS Code](https://code.visualstudio.com/), extensions *Python*, *Jupyter*, *Ruff* | éditeur, notebook | 1 |
 | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | conteneurs | 2 |
+
+### Installer les outils de la phase 1
+
+Windows, dans PowerShell :
+
+```powershell
+winget install --id Git.Git -e
+winget install --id astral-sh.uv -e
+winget install --id Microsoft.VisualStudioCode -e
+```
+
+macOS, dans le Terminal (VS Code se télécharge sur [son site](https://code.visualstudio.com/)) :
+
+```bash
+xcode-select --install                             # Git
+curl -LsSf https://astral.sh/uv/install.sh | sh    # uv
+```
+
+Fermer ensuite le terminal et en ouvrir un nouveau, sinon les commandes restent introuvables. Puis vérifier :
+
+```bash
+git --version     # → git version 2.…
+uv --version      # → uv 0.…
+```
+
+Docker Desktop n'est utile qu'à partir de l'étape 7.
 
 ### Récupérer le dépôt
 

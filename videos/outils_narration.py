@@ -54,6 +54,12 @@ FRANCAIS = {
 # les mots anglais : (écriture française pour edge-tts, transcription phonétique internationale, pour mémoire)
 ANGLAIS = {
     # le cours MLOps (les expressions longues d'abord)
+    "detached HEAD": ("ditatchte hède", "dɪˈtætʃt hɛd"),
+    "git clone": ("guite klône", "ɡɪt kloʊn"),
+    "git diff": ("guite dife", "ɡɪt dɪf"),
+    "git version": ("guite veurjeune", "ɡɪt ˈvɜːrʒən"),
+    "uv version": ("youvi veurjeune", "juː viː ˈvɜːrʒən"),
+    "uv run dvc pull": ("youvi reune dividici poule", "juː viː rʌn diː viː siː pʊl"),
     "git checkout": ("guite tchékaoute", "ɡɪt ˈtʃɛkaʊt"),
     "Machine Learning Operations": ("machine leurningue opereïcheunse", "məˈʃiːn ˈlɜːrnɪŋ ˌɒpəˈreɪʃənz"),
     "MLOps": ("èmèlopse", "ɛm ɛl ɒps"),
@@ -65,6 +71,14 @@ ANGLAIS = {
     "git": ("guite", "ɡɪt"),
     "uv.lock": ("youvi-loke", "juː viː lɒk"),
     "uv sync": ("youvi sinnke", "juː viː sɪŋk"),
+    "uv": ("youvi", "juː viː"),
+    "GitHub": ("guite-heube", "ˈɡɪthʌb"),
+    "PowerShell": ("paoueur-chèle", "ˈpaʊərʃɛl"),
+    "Docker": ("dokeur", "ˈdɒkər"),
+    "Windows": ("ouinndôze", "ˈwɪndoʊz"),
+    "Python": ("païsseune", "ˈpaɪθɒn"),
+    "Jupyter": ("djoupiteur", "ˈdʒuːpɪtər"),
+    "Ruff": ("reufe", "rʌf"),
     "Model training": ("modeule tréïningue", "ˈmɒdəl ˈtreɪnɪŋ"),
     "MLflow": ("èmèlflo", "ɛm ɛl floʊ"),
     "SQLite": ("èskiouèl-laïte", "ɛs kjuː ɛl laɪt"),
@@ -115,9 +129,18 @@ ALIAS = {
     "SQLite": "S Q L Light",
     "MLOps": "M L Ops",
     "uv.lock": "U V lock",
+    "uv": "U V",
+    "uv version": "U V version",
+    "uv run dvc pull": "U V run D V C pull",
     "pyproject": "pie project",
-    "VS Code": "V S Code",
+    "VS": "V S",
     "venv": "V env",
+}
+
+# les mots dont il faut imposer un son (Azure seulement) : les balises exactes
+BALISES = {
+    # le « o » américain de « Code » sonne « conde » avec cette voix : on impose un « o » ouvert
+    "VS Code": '<sub alias="V S">VS</sub> <phoneme alphabet="ipa" ph="kɔːd">Code</phoneme>',
 }
 
 
@@ -144,6 +167,8 @@ def pour_la_voix(texte: str) -> str:
 
 
 def _alias(mot: str) -> str:
+    if mot in BALISES:
+        return BALISES[mot]
     return f'<sub alias="{ALIAS[mot]}">{mot}</sub>' if mot in ALIAS else mot
 
 
@@ -193,17 +218,20 @@ def debuts_fragments(fragments: list[str], instants: list[float]) -> list[float]
 
 def debuts_par_caracteres(fragments: list[str], prononces: list[tuple[float, str]]) -> list[float]:
     """Début de chaque fragment, en suivant les lettres et chiffres prononcés. Compter les mots ne suffit pas avec Azure :
-    un alias en ajoute (« S Q L Light »), et le service en regroupe parfois deux (« 5000 est »)."""
+    un alias en ajoute (« S Q L Light »), et le service en regroupe parfois deux (« 5000 est »).
+    Après un alias, il laisse parfois un reste de balise, avec le mot d'origine (« ">uv installe ») : on l'enlève."""
     def nu(t: str) -> str:
-        return re.sub(r"[\W_]", "", t)
+        return re.sub(r"[\W_]", "", t).lower()
 
     def dit(t: str) -> str:
         t = _francais(t) if MULTILINGUE else pour_la_voix(t)
         if MULTILINGUE:
-            for mot, alias in ALIAS.items():
-                t = re.sub(rf"\b{re.escape(mot)}\b", alias, t)
+            motif = "|".join(rf"\b{re.escape(mot)}\b" for mot in ANGLAIS)   # même découpage que ssml()
+            t = re.sub(motif, lambda m: ALIAS.get(m.group(0), m.group(0)), t)
         return nu(t)
 
+    restes = "|".join(re.escape(m) for m in sorted(ALIAS, key=len, reverse=True))
+    prononces = [(instant, re.sub(rf'^">(?:{restes})', "", mot)) for instant, mot in prononces]
     attendu, entendu = "".join(map(dit, fragments)), "".join(nu(m) for _, m in prononces)
     if attendu != entendu:
         print(f"  ATTENTION, calage à vérifier :\n    attendu {attendu}\n    entendu {entendu}")
