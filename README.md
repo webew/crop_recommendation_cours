@@ -4,6 +4,10 @@ Projet support du cours : recommander une culture (22 classes) à partir de 7 me
 
 **Manuel étudiant** : [`docs/manuel_etudiant.md`](docs/manuel_etudiant.md). Notions, lecture commentée du code et manipulations, étape par étape, pour suivre le cours en autonomie.
 
+**Vidéos** : [page des vidéos du cours](https://github.com/webew/crop_recommendation_cours/releases/tag/videos), une par étape (en cours de publication).
+
+Le manuel et les liens vers les vidéos ne sont pas dans les fichiers des premières étapes : garder [la page GitHub du dépôt](https://github.com/webew/crop_recommendation_cours) ouverte dans le navigateur, elle affiche toujours la dernière version.
+
 ## Étapes
 
 Chaque étape correspond à un commit et à une étiquette Git. Pour passer à une étape donnée :
@@ -18,22 +22,22 @@ La première fois qu'on atteint l'étape 2, le stockage DVC n'existe pas encore 
 
 Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape à l'autre.
 
-| Étiquette | Étape | Apport |
-| --- | --- | --- |
-| `etape-0` | Point de départ | projet uv, configuration, notebook, MLflow local |
-| `etape-1` | Validation des données | schéma des données, fonction `validate` |
-| `etape-2` | Versionnage des données | DVC : données hors de Git, stockage local |
-| `etape-3` | Du notebook au paquet | `data.py` : chargement validé, découpage, plis de validation croisée |
-| `etape-4` | Tests et qualité du code | pytest, Ruff |
-| `etape-5` | Entraînement en script | `uv run tune`, `uv run train`, runs tracés dans MLflow |
-| `etape-6` | Intégration continue | GitHub Actions : Ruff et tests à chaque push |
-| `etape-7` | Serveur MLflow | Docker Compose : MLflow et PostgreSQL |
-| `etape-8` | Registre et promotion | `uv run promote`, alias `champion` |
-| `etape-9` | API de prédiction | FastAPI : `/health`, `/predict` |
-| `etape-10` | API en conteneur | `Dockerfile.api`, service `api` dans Docker Compose |
-| `etape-11` | Journal des requêtes | chaque prédiction enregistrée dans `logs/requests.jsonl`, base de la surveillance de la dérive |
-| `etape-12` | Surveillance de la dérive | `uv run simulate` (scénarios d'utilisateurs), `uv run drift` (Evidently : journal comparé aux données d'entraînement) |
-| `etape-13` | Image publiée et dépendances à jour | la CI publie l'image de l'API sur `ghcr.io` ; Dependabot propose les mises à jour |
+| Étiquette | Étape | Apport | Vidéo |
+| --- | --- | --- | --- |
+| `etape-0` | Point de départ | projet uv, configuration, notebook, MLflow local | [8 min](https://github.com/webew/crop_recommendation_cours/releases/download/videos/etape_0.mp4) |
+| `etape-1` | Validation des données | schéma des données, fonction `validate` | |
+| `etape-2` | Versionnage des données | DVC : données hors de Git, stockage local | |
+| `etape-3` | Du notebook au paquet | `data.py` : chargement validé, découpage, plis de validation croisée | |
+| `etape-4` | Tests et qualité du code | pytest, Ruff | |
+| `etape-5` | Entraînement en script | `uv run tune`, `uv run train`, runs tracés dans MLflow | |
+| `etape-6` | Intégration continue | GitHub Actions : Ruff et tests à chaque push | |
+| `etape-7` | Serveur MLflow | Docker Compose : MLflow et PostgreSQL | |
+| `etape-8` | Registre et promotion | `uv run promote`, alias `champion` | |
+| `etape-9` | API de prédiction | FastAPI : `/health`, `/predict` | |
+| `etape-10` | API en conteneur | `Dockerfile.api`, service `api` dans Docker Compose | |
+| `etape-11` | Journal des requêtes | chaque prédiction enregistrée dans `logs/requests.jsonl`, base de la surveillance de la dérive | |
+| `etape-12` | Surveillance de la dérive | `uv run simulate` (scénarios d'utilisateurs), `uv run drift` (Evidently : journal comparé aux données d'entraînement) | |
+| `etape-13` | Image publiée et dépendances à jour | la CI publie l'image de l'API sur `ghcr.io` ; Dependabot propose les mises à jour | |
 
 ## Contenu
 
@@ -58,6 +62,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `.dvc/config` | Configuration de DVC, dont l'adresse du stockage |
 | `notebooks/01_demarche_modelisation.ipynb` | Démarche de modélisation, essais enregistrés dans MLflow |
 | `tests/` | Tests automatisés (pytest) |
+| `videos/` | Scripts qui fabriquent les vidéos du cours (voir `videos/README.md`) |
 | `.vscode/settings.json` | Ruff à l'enregistrement dans VS Code |
 | `.github/workflows/ci.yml` | Intégration continue (GitHub Actions) : tests, puis publication de l'image de l'API |
 | `.github/dependabot.yml` | Mises à jour automatiques des dépendances, proposées en pull requests |

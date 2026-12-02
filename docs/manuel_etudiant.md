@@ -205,6 +205,8 @@ uv sync
 
 ## Étape 0 : point de départ
 
+**Vidéo** : [étape 0, point de départ (8 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/etape_0.mp4)
+
 ### Pourquoi cette étape
 
 Le point de départ est une démarche de modélisation **complète et correcte**, réalisée dans un notebook, avec les essais enregistrés dans MLflow. Les étapes suivantes l'industrialisent, sans changer la démarche.

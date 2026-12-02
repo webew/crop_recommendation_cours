@@ -1,0 +1,6 @@
+# fichiers intermédiaires et vidéos : régénérés par les scripts
+*/voix/
+*/media/
+*/temps.json
+dist/
+__pycache__/
