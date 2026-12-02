@@ -1,6 +1,6 @@
 # Les vidéos du cours
 
-Une vidéo d'introduction au MLOps (`videos/introduction/`), puis une vidéo par étape (`videos/etape_N/`), fabriquées par du code. Le résultat va dans `videos/dist/<nom>/` (non versionné) : vidéo, image d'aperçu, sous-titres français, chapitres.
+Une introduction au MLOps (`videos/introduction/`), une vidéo d'installation (`videos/installation/`), puis une vidéo par étape (`videos/etape_N/`), fabriquées par du code. Le résultat va dans `videos/dist/<nom>/` (non versionné) : vidéo, image d'aperçu, sous-titres français, chapitres.
 
 | Fichier | Rôle |
 | --- | --- |
@@ -22,10 +22,12 @@ uv run --no-project --with manim manim -r 1920,1080 --frame_rate 30 --disable_ca
 uv run --no-project --with imageio-ffmpeg python produire.py
 ```
 
+Pour l'installation, depuis `videos/installation/` : `python3 captures.py`, puis les trois dernières commandes avec `installation.mp4 installation.py Installation`.
+
 Pour l'introduction, depuis `videos/introduction/` : `python3 donnees.py`, puis les trois dernières commandes avec `introduction.mp4 introduction.py Introduction`.
 
 Pour un brouillon de quelques séquences : `SEQUENCES=3-5` devant la commande Manim.
 
 La voix (Vivienne Multilingue) utilise Azure Speech : variables `AZURE_SPEECH_KEY` et `AZURE_SPEECH_REGION`. Après tout changement de texte, relancer la narration puis l'animation.
 
-**Prononciation** : chaque mot anglais d'une narration doit figurer dans `ANGLAIS` (`outils_narration.py`) ; `ALIAS` donne ce que la voix doit dire quand elle lit mal un mot (« SQLite » : « S Q L Light »).
+**Prononciation** : chaque mot anglais d'une narration doit figurer dans `ANGLAIS` (`outils_narration.py`) ; `ALIAS` donne ce que la voix doit dire quand elle lit mal un mot (« SQLite » : « S Q L Light ») et `BALISES` impose un son en phonétique quand aucune écriture ne convient (« VS Code »).
