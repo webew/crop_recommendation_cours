@@ -239,6 +239,7 @@ uv run mlflow server --backend-store-uri sqlite:///mlflow.db --host 127.0.0.1 --
 - `--backend-store-uri sqlite:///mlflow.db` : les runs sont enregistrés dans une base SQLite, le fichier `mlflow.db`.
 - `--port 5001` : le port 5000 est souvent occupé (AirPlay sur macOS).
 - Interface : <http://127.0.0.1:5001>. `Ctrl+C` arrête le serveur.
+- À la première ouverture, choisir **Model training** en haut à gauche : MLflow s'ouvre en mode *GenAI*, prévu pour les applications d'IA générative. Fermer le panneau *MLflow Assistant* s'il est affiché.
 
 ### Fichiers
 
