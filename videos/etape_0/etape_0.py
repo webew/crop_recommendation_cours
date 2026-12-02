@@ -6,7 +6,6 @@ Les sorties, les valeurs et l'interface affichées viennent de captures.py (capt
 Pour un brouillon de quelques séquences : SEQUENCES=6-9 devant la commande (temps.json n'est alors pas écrit).
 """
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -22,7 +21,8 @@ sys.path.insert(0, str(ICI.parent))
 from outils_ecran import (  # noqa: E402
     BARRE, FOND, VERT, Bloc, cadenas, cadre_sur, clic, curseur, entourer, fenetre, image, poser, python, taper, yaml, zone,
 )
-from outils_manim import BLEU, CLAIR, GRIS, JAUNE, ORANGE, SceneNarree, texte  # noqa: E402
+from outils_manim import BLEU, CLAIR, GRIS, JAUNE, ORANGE, texte  # noqa: E402
+from outils_scene import SceneCours, boite  # noqa: E402
 
 ROUGE = "#ff5c6c"
 CAPTURES = json.loads((ICI / "captures" / "terminal.json").read_text(encoding="utf-8"))
@@ -46,40 +46,14 @@ def pc(x, n=1):
     return f"{x * 100:.{n}f}".replace(".", ",") + " %"
 
 
-def boite(contenu, couleur=BLEU, largeur=None, hauteur=0.8, taille=24, fond=FOND):
-    t = texte(contenu, taille, couleur if couleur != GRIS else CLAIR)
-    r = RoundedRectangle(width=largeur or t.width + 0.6, height=hauteur, corner_radius=0.12, stroke_color=couleur, stroke_width=2.5, fill_color=fond, fill_opacity=1)
-    return VGroup(r, t.move_to(r))
-
-
 def ligne_serveur(motif):
     li = next(x for x in CAPTURES["serveur"].splitlines() if motif in x)
     return re.sub(r"^\S+ \S+ (?=INFO)", "", li)
 
 
-class Etape0(SceneNarree):
+class Etape0(SceneCours):
     DOSSIER = ICI
-
-    def construct(self):
-        self.titre = None
-        demande = os.environ.get("SEQUENCES")
-        a, b = map(int, demande.split("-")) if demande else (0, len(self.narration) - 1)
-        for k in range(a, b + 1):
-            getattr(self, f"s{k}")()
-        self.play(FadeOut(Group(*self.mobjects)), run_time=0.8)
-        if not demande:
-            self.ecrire_temps()
-
-    # ------------------------------------------------------------------ gestes communs
-    def vider(self, *garder):
-        """Efface l'écran, sauf le titre et ce qu'on garde."""
-        gardes = {id(m) for g in (self.titre, *garder) if g is not None for m in g.get_family()}
-        restes = [m for m in self.mobjects if id(m) not in gardes and not any(id(x) in gardes for x in m.get_family())]
-        return [FadeOut(Group(*restes))] if restes else []
-
-    def intituler(self, t):
-        ancien, self.titre = self.titre, texte(f"Étape 0 · {t}", 26, GRIS).to_edge(UP, buff=0.25)
-        return ([FadeOut(ancien)] if ancien else []) + [FadeIn(self.titre)]
+    PREFIXE = "Étape 0"
 
     def navigateur(self, nom):
         """Une fenêtre de navigateur et la capture demandée."""

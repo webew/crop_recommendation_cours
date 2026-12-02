@@ -1,14 +1,15 @@
 # Les vidéos du cours
 
-Une vidéo par étape, dans `videos/etape_N/`, fabriquée par du code. Le résultat va dans `videos/dist/etape_N/` (non versionné) : vidéo, image d'aperçu, sous-titres français, chapitres.
+Une vidéo d'introduction au MLOps (`videos/introduction/`), puis une vidéo par étape (`videos/etape_N/`), fabriquées par du code. Le résultat va dans `videos/dist/<nom>/` (non versionné) : vidéo, image d'aperçu, sous-titres français, chapitres.
 
 | Fichier | Rôle |
 | --- | --- |
 | `etape_N/captures.py` | Exécute l'étape dans une copie fraîche du dépôt : sorties du terminal, valeurs du notebook, interface MLflow |
+| `introduction/donnees.py` | Les valeurs de l'introduction, calculées sur les données du cours (remplace `captures.py`) |
 | `etape_N/narration.py` | Le texte dit, découpé en séquences et en fragments |
 | `etape_N/etape_N.py` | L'animation (Manim), calée sur la voix |
 | `etape_N/produire.py` | Compression, aperçu, chapitres, sous-titres |
-| `outils_*.py` | Communs : voix et prononciation, styles, écrans redessinés, production |
+| `outils_*.py` | Communs : voix et prononciation, styles, écrans redessinés, scène, production |
 
 ## Fabriquer une vidéo
 
@@ -20,6 +21,10 @@ uv run --no-project --with azure-cognitiveservices-speech --with edge-tts --with
 uv run --no-project --with manim manim -r 1920,1080 --frame_rate 30 --disable_caching -o etape_N.mp4 etape_N.py EtapeN
 uv run --no-project --with imageio-ffmpeg python produire.py
 ```
+
+Pour l'introduction, depuis `videos/introduction/` : `python3 donnees.py`, puis les trois dernières commandes avec `introduction.mp4 introduction.py Introduction`.
+
+Pour un brouillon de quelques séquences : `SEQUENCES=3-5` devant la commande Manim.
 
 La voix (Vivienne Multilingue) utilise Azure Speech : variables `AZURE_SPEECH_KEY` et `AZURE_SPEECH_REGION`. Après tout changement de texte, relancer la narration puis l'animation.
 
