@@ -2202,7 +2202,7 @@ Chaque maillon est enregistré automatiquement ; aucun ne dépend de la mémoire
 
 ### Pourquoi cette étape
 
-Le modèle a été entraîné sur des données d'une période et d'une région précises. Une fois en service, il reçoit des mesures qui peuvent s'en éloigner : c'est le **data drift** (diapo 12). Pour le détecter, il faut comparer ce que l'API **reçoit** à ce qui a servi à l'entraînement. Or, jusqu'ici, l'API répond puis oublie la requête.
+Le modèle a été entraîné sur des données d'une période et d'une région précises. Une fois en service, il reçoit des mesures qui peuvent s'en éloigner : c'est le **data drift** (diapo 13). Pour le détecter, il faut comparer ce que l'API **reçoit** à ce qui a servi à l'entraînement. Or, jusqu'ici, l'API répond puis oublie la requête.
 
 Cette étape garde une trace de chaque prédiction. Sans ce journal, aucune surveillance de la dérive n'est possible : c'est le premier maillon de la phase 3.
 
@@ -2328,7 +2328,7 @@ RUN useradd --create-home app && mkdir logs && chown app:app logs
 ### Limites, à traiter dans les étapes suivantes
 
 - Le fichier grossit sans fin : en production, il faudra le faire tourner (un fichier par jour) ou l'envoyer dans une base.
-- Les requêtes rejetées (422) ne sont comptées nulle part. Leur nombre est pourtant un signal utile (« Données invalides en entrée », diapo 11) : il relève de la surveillance du service (Prometheus).
+- Les requêtes rejetées (422) ne sont comptées nulle part. Leur nombre est pourtant un signal utile (« Données invalides en entrée », diapo 12) : il relève de la surveillance du service (Prometheus).
 - Le journal contient les données des utilisateurs : en production, il faut décider combien de temps on le garde.
 
 ### Questions de compréhension
@@ -2359,7 +2359,7 @@ Le journal serait écrit dans le conteneur. Il survivrait à un `docker compose 
 
 Le modèle a appris sur 1 760 parcelles. Il n'est fiable que pour des parcelles qui leur ressemblent, mais il ne le sait pas : il répond toujours, avec la même assurance. Envoyez à l'API une parcelle de riz à 58 °C (valide pour le schéma, qui autorise jusqu'à 60 °C ; jamais vue à l'entraînement, où la température ne dépasse pas 44 °C) : la réponse est `rice`, sans aucun avertissement.
 
-Le schéma (étape 1) contrôle chaque requête **une à une** : il rejette l'impossible, pas l'inhabituel. Pour voir que les requêtes, **dans leur ensemble**, s'éloignent de ce que le modèle connaît, il faut comparer des **distributions** : celle du journal (étape 11) et celle des données d'entraînement. C'est la surveillance du **data drift** (diapo 12).
+Le schéma (étape 1) contrôle chaque requête **une à une** : il rejette l'impossible, pas l'inhabituel. Pour voir que les requêtes, **dans leur ensemble**, s'éloignent de ce que le modèle connaît, il faut comparer des **distributions** : celle du journal (étape 11) et celle des données d'entraînement. C'est la surveillance du **data drift** (diapo 13).
 
 Côté métier, une alerte précoce évite de découvrir le problème six mois plus tard, à la récolte.
 
@@ -2377,7 +2377,7 @@ Côté métier, une alerte précoce évite de découvrir le problème six mois p
 
 ### Le journal n'est pas un jeu d'entraînement
 
-Les requêtes reçues ne sont pas de nouvelles données d'entraînement : elles ne contiennent pas la culture **réellement adaptée**, connue seulement après la récolte. Le journal sert à **détecter** que les entrées changent. Une alerte déclenche la suite de la diapo 12 : collecter de nouvelles données **étiquetées**, les versionner avec DVC (étape 2), réentraîner (`train`, `promote`).
+Les requêtes reçues ne sont pas de nouvelles données d'entraînement : elles ne contiennent pas la culture **réellement adaptée**, connue seulement après la récolte. Le journal sert à **détecter** que les entrées changent. Une alerte déclenche la suite de la diapo 13 : collecter de nouvelles données **étiquetées**, les versionner avec DVC (étape 2), réentraîner (`train`, `promote`).
 
 ### Passer à l'étape
 
@@ -2436,7 +2436,7 @@ def build_requests(X_test, scenario, n, seed):
 - Les parcelles viennent du **jeu de test** : réalistes, et jamais vues à l'entraînement.
 - `replace=True` : tirage avec remise, on peut demander plus de requêtes qu'il n'y a de parcelles.
 - `random_state=seed` : même tirage sur tous les postes, d'où des résultats identiques à ceux de ce manuel.
-- Scénario `concept` : aucune transformation. Dans l'histoire, la bonne réponse a changé (restriction d'eau, diapo 13), mais les mesures, elles, sont les mêmes.
+- Scénario `concept` : aucune transformation. Dans l'histoire, la bonne réponse a changé (restriction d'eau, diapo 14), mais les mesures, elles, sont les mêmes.
 
 Le simulateur passe par l'API, comme une vraie application : les requêtes sont validées, prédites, puis journalisées. Il ne touche pas au journal.
 
@@ -2518,7 +2518,7 @@ Puis :
 ### À observer
 
 - **Une dérive ne change pas forcément les prédictions.** Avec 10 °C de plus, le modèle prédit les mêmes cultures : il s'appuie peu sur la température. Avec trois fois moins de pluie, ses prédictions changent : `rainfall` est sa variable la plus importante (notebook, section 8). Une dérive dit que le modèle sort de son domaine connu, pas qu'il se trompe.
-- **Le concept drift est invisible.** Scénario `concept` : aucune alerte, alors que dans l'histoire, le riz n'est plus adapté. Seule la vérité terrain, après la récolte, le révélerait. C'est la limite de la diapo 13 : on surveille d'abord les entrées parce que c'est le seul signal disponible tôt.
+- **Le concept drift est invisible.** Scénario `concept` : aucune alerte, alors que dans l'histoire, le riz n'est plus adapté. Seule la vérité terrain, après la récolte, le révélerait. C'est la limite de la diapo 14 : on surveille d'abord les entrées parce que c'est le seul signal disponible tôt.
 
 ### Pièges fréquents
 
