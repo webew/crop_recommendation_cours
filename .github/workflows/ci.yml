@@ -1,5 +1,10 @@
+# Intégration continue (CI) : à chaque modification envoyée sur GitHub, des machines de GitHub
+# vérifient le projet (tests), puis publient les images Docker si tout est vert.
+# Un workflow = des événements déclencheurs (on), puis des jobs ; un job = une machine neuve qui
+# exécute des étapes (steps) dans l'ordre. Résultats : onglet « Actions » du dépôt, ou gh run watch.
 name: CI
 
+# Quand le workflow se lance
 on:
     # push : seulement main et les tags. Les branches des pull requests
     # (celles de Dependabot comprises) sont testées par l'événement pull_request,
@@ -9,53 +14,74 @@ on:
         tags: ["*"]
     pull_request:
 
+# Droits par défaut du jeton GitHub de chaque job : lecture seule du dépôt.
+# Un job qui a besoin de plus le demande pour lui seul (principe du moindre privilège).
 permissions:
     contents: read
 
 jobs:
+    # Job 1 : la qualité du code. S'il échoue, rien n'est publié.
     tests:
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-latest # une machine Linux neuve, effacée à la fin du job
         steps:
-            - uses: actions/checkout@v7
-            - uses: astral-sh/setup-uv@v10.4.0 # pas de tag majeur (v10) publié depuis v8
-            - run: uv sync --locked
-            - run: uv run ruff check .
-            - run: uv run ruff format --check .
-            - run: uv run pytest
+            - uses: actions/checkout@v7 # récupère le code du commit testé
+            - uses: astral-sh/setup-uv@v10.4.0 # installe uv ; pas de tag majeur (v10) publié depuis v8
+            - run: uv sync --locked # les dépendances exactes de uv.lock (--locked : échoue si uv.lock n'est plus à jour)
+            - run: uv run ruff check . # analyse statique : erreurs probables, imports inutiles…
+            - run: uv run ruff format --check . # mise en forme : vérifie sans rien modifier
+            - run: uv run pytest # les tests
 
-    # Publie l'image de l'API sur GitHub Container Registry (ghcr.io),
+    # Job 2 : publie les images Docker sur GitHub Container Registry (ghcr.io) :
+    # l'API, et le serveur MLflow (pour que le serveur de déploiement ne construise rien),
     # seulement si les tests passent, et seulement pour main et les tags d'étape :
     # jamais pour une pull request (celles de Dependabot comprises).
     image:
-        needs: tests
+        needs: tests # attend la fin du job tests, et ne démarre que s'il a réussi
+        # if : une condition évaluée par GitHub (ailleurs, ces expressions s'écrivent ${{ … }}) ;
+        # github.ref = la branche ou le tag poussé
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/etape-'))
         runs-on: ubuntu-latest
+        # La matrice : le job est lancé une fois par ligne de include, en parallèle, avec les mêmes étapes.
+        # Chaque ligne fournit ses valeurs, lues plus bas par ${{ matrix.dockerfile }} et ${{ matrix.image }}.
+        strategy:
+            matrix:
+                include:
+                    - dockerfile: Dockerfile.api # l'API (FastAPI + modèle chargé depuis MLflow)
+                      image: ghcr.io/${{ github.repository }} # ghcr.io/webew/crop_recommendation_cours
+                    - dockerfile: Dockerfile.mlflow # le serveur MLflow (avec le pilote PostgreSQL)
+                      image: ghcr.io/${{ github.repository }}-mlflow # ghcr.io/webew/crop_recommendation_cours-mlflow
         permissions:
             contents: read
             packages: write # droit d'écrire dans ghcr.io, limité à ce job
         steps:
             - uses: actions/checkout@v7
-            - uses: docker/setup-buildx-action@v4
-            - uses: docker/login-action@v4
+            - uses: docker/setup-buildx-action@v4 # le moteur de construction d'images (BuildKit), qui gère le cache
+            - uses: docker/login-action@v4 # connexion au registre, pour avoir le droit d'y publier
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }} # jeton temporaire fourni par GitHub, aucun secret à créer
+            # Calcule le nom complet et les étiquettes de l'image ; id: meta permet aux étapes suivantes
+            # de lire ses résultats (steps.meta.outputs…).
             - id: meta
               uses: docker/metadata-action@v6
               with:
-                  images: ghcr.io/${{ github.repository }}
+                  images: ${{ matrix.image }}
                   # main -> latest ; tag etape-13 -> etape-13 ; toujours sha-<commit> pour la traçabilité
                   tags: |
                       type=raw,value=latest,enable={{is_default_branch}}
                       type=ref,event=tag
                       type=sha
+            # Construit l'image et la publie (push) sous toutes les étiquettes calculées.
             - uses: docker/build-push-action@v7
               with:
-                  context: .
-                  file: Dockerfile.api
+                  context: . # les fichiers envoyés à la construction (filtrés par .dockerignore)
+                  file: ${{ matrix.dockerfile }}
                   push: true
                   tags: ${{ steps.meta.outputs.tags }}
-                  labels: ${{ steps.meta.outputs.labels }}
-                  cache-from: type=gha
-                  cache-to: type=gha,mode=min
+                  labels: ${{ steps.meta.outputs.labels }} # dont la source (le dépôt) : l'image hérite de sa visibilité
+                  # Cache des couches entre deux exécutions (type=gha : stocké par GitHub Actions) :
+                  # une couche inchangée n'est pas reconstruite. Un cache par image (scope), pour que
+                  # les deux constructions parallèles ne s'écrasent pas l'une l'autre.
+                  cache-from: type=gha,scope=${{ matrix.dockerfile }}
+                  cache-to: type=gha,mode=min,scope=${{ matrix.dockerfile }}
