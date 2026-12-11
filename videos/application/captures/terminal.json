@@ -1,0 +1,50 @@
+{
+ "commit": "964ad754f7a55174a81df2d6c630331c0b935a49",
+ "statut": "",
+ "config": "dataset:\n    path: data/raw/crop_recommendation.csv\n    schema: config/schema.yaml\n    target: label\nsplit:\n    test_size: 0.2\n    random_seed: 42\nmlflow:\n    tracking_uri: http://127.0.0.1:5001\n    experiment_name: crop-recommendation\n    registered_model_name: crop-recommendation\n    champion_alias: champion\nmonitoring:\n    requests_log: logs/requests.jsonl\n    drift_report: reports/drift_report.html\n    min_requests: 50 # en dessous, pas de conclusion\n    drift_method: ks # test de Kolmogorov-Smirnov, variable par variable\n    drift_threshold: 0.05 # dérive si la p-value est inférieure\n    drift_share: 0.1 # part de variables en dérive qui déclenche l'alerte : 1 sur 7 suffit\nmodel:\n    params:\n        n_estimators: 200\n        max_depth: null\ntuning:\n    cv_folds: 5\n    scoring: f1_macro\n    param_grid:\n        n_estimators: [50, 100, 200]\n        max_depth: [3, 5, 10, null]\n",
+ "up": " Network crop_recommendation_cours_default  Creating\n Network crop_recommendation_cours_default  Created\n Volume crop_recommendation_cours_postgres_data  Creating\n Volume crop_recommendation_cours_postgres_data  Created\n Volume crop_recommendation_cours_mlflow_artifacts  Creating\n Volume crop_recommendation_cours_mlflow_artifacts  Created\n Volume crop_recommendation_cours_api_logs  Creating\n Volume crop_recommendation_cours_api_logs  Created\n Container crop_recommendation_cours-postgres-1  Creating\n Container crop_recommendation_cours-postgres-1  Created\n Container crop_recommendation_cours-mlflow-1  Creating\n Container crop_recommendation_cours-mlflow-1  Created\n Container crop_recommendation_cours-api-1  Creating\n Container crop_recommendation_cours-api-1  Created\n Container crop_recommendation_cours-postgres-1  Starting\n Container crop_recommendation_cours-postgres-1  Started\n Container crop_recommendation_cours-postgres-1  Waiting\n Container crop_recommendation_cours-postgres-1  Healthy\n Container crop_recommendation_cours-mlflow-1  Starting\n Container crop_recommendation_cours-mlflow-1  Started\n Container crop_recommendation_cours-mlflow-1  Waiting\n Container crop_recommendation_cours-mlflow-1  Healthy\n Container crop_recommendation_cours-api-1  Starting\n Container crop_recommendation_cours-api-1  Started",
+ "ps_avant": "SERVICE    STATUS\napi        Exited (3) 3 seconds ago\nmlflow     Up 44 seconds (healthy)\npostgres   Up 50 seconds (healthy)",
+ "logs_api": "               ~~~~~~~~~~~~~~~~~~~~~^^^^^\n  File \"/usr/local/lib/python3.13/contextlib.py\", line 214, in __aenter__\n    return await anext(self.gen)\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/app/src/crop_recommendation_tp/api.py\", line 25, in lifespan\n    raise RuntimeError(\n    ...<2 lines>...\n    ) from erreur\nRuntimeError: Alias champion introuvable pour crop-recommendation : vérifier que le serveur MLflow tourne, puis lancer uv run train et uv run promote.\n\nERROR:    Application startup failed. Exiting.",
+ "tune": "🏃 View run cv_0 at: http://127.0.0.1:5001/#/experiments/1/runs/ef06ce39748a4bf2a0467387018b7cd6\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_1 at: http://127.0.0.1:5001/#/experiments/1/runs/60c663d5447a4c9d97415eb1312551fc\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_2 at: http://127.0.0.1:5001/#/experiments/1/runs/b8882efba45d425e8789c648f3aa4c3d\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_3 at: http://127.0.0.1:5001/#/experiments/1/runs/bd6bcca0f6fe4d0ab6ba9e68ca53722b\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_4 at: http://127.0.0.1:5001/#/experiments/1/runs/75548239cab4461382bb94a46b229800\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_5 at: http://127.0.0.1:5001/#/experiments/1/runs/c9ba25234ff74387b10a4e078e8bc238\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_6 at: http://127.0.0.1:5001/#/experiments/1/runs/35e8b021f2014f75aae55ddd943c3d97\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_7 at: http://127.0.0.1:5001/#/experiments/1/runs/505c97c4864f4ef39f16b4b314024d3c\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_8 at: http://127.0.0.1:5001/#/experiments/1/runs/9624bf3041fa424e85c8d122ed5fc990\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_9 at: http://127.0.0.1:5001/#/experiments/1/runs/d03abb59ee2643579d62e2aa92626687\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_10 at: http://127.0.0.1:5001/#/experiments/1/runs/b1681ed2ea0044b8ab8bd05948b79d57\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run cv_11 at: http://127.0.0.1:5001/#/experiments/1/runs/aae830549a2342da8eea948eea5267f5\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\n🏃 View run tuning at: http://127.0.0.1:5001/#/experiments/1/runs/9072130c68aa43d3ab4b15915ee3cc3d\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\nRun 9072130c68aa43d3ab4b15915ee3cc3d enregistré\nMeilleurs paramètres : {'max_depth': None, 'n_estimators': 200}\nReporter ces paramètres dans model.params de config/config.yaml, puis lancer : uv run train",
+ "train": "🏃 View run train at: http://127.0.0.1:5001/#/experiments/1/runs/2f63b6a9b0dd49f3a9f4ced6da22eae4\n🧪 View experiment at: http://127.0.0.1:5001/#/experiments/1\nRun 2f63b6a9b0dd49f3a9f4ced6da22eae4 enregistré : {'cv_f1_macro_mean': 0.9942924887437211, 'cv_f1_macro_std': 0.004782482693809713, 'accuracy': 0.9954545454545455, 'f1_macro': 0.9954517027687758}\n2026/12/11 14:52:57 INFO mlflow.utils.uv_utils: Detected uv project: found uv.lock and pyproject.toml in ~/crop_recommendation_cours\n2026/12/11 14:53:04 INFO mlflow.utils.uv_utils: Detected uv project: found uv.lock and pyproject.toml in ~/crop_recommendation_cours\n2026/12/11 14:53:04 INFO mlflow.utils.environment: Detected uv project at ~/crop_recommendation_cours. Attempting to export requirements via 'uv export'.\n2026/12/11 14:53:04 INFO mlflow.utils.uv_utils: Exported 211 dependencies via uv\n2026/12/11 14:53:04 INFO mlflow.utils.environment: Successfully exported 211 requirements from uv project. Skipping package capture based inference.\n2026/12/11 14:53:11 WARNING mlflow.utils.environment: Failed to resolve installed pip version. ``pip`` will be added to conda.yaml environment spec without a version specifier.\n\nDownloading artifacts:   0%|          | 0/7 [00:00<?, ?it/s]\nDownloading artifacts:  14%|█▍        | 1/7 [00:00<00:00, 4782.56it/s]\nDownloading artifacts:  29%|██▊       | 2/7 [00:00<00:00, 4731.31it/s]\nDownloading artifacts:  43%|████▎     | 3/7 [00:00<00:00, 4443.12it/s]\nDownloading artifacts:  57%|█████▋    | 4/7 [00:00<00:00, 4783.92it/s]\nDownloading artifacts:  71%|███████▏  | 5/7 [00:00<00:00, 5065.58it/s]\nDownloading artifacts:  86%|████████▌ | 6/7 [00:00<00:00, 3016.40it/s]\nDownloading artifacts: 100%|██████████| 7/7 [00:00<00:00, 1627.41it/s]\nDownloading artifacts: 100%|██████████| 7/7 [00:00<00:00, 1571.07it/s]",
+ "promote": "Version 1 promue champion (score 0.9943).\nSuccessfully registered model 'crop-recommendation'.\n2026/12/11 14:53:23 WARNING mlflow.tracking._model_registry.fluent: Run with id 2f63b6a9b0dd49f3a9f4ced6da22eae4 has no artifacts at artifact path 'model', registering model based on models:/m-dc9715e05f36426ab67a8280a41eb564 instead\n2026/12/11 14:53:23 INFO mlflow.store.model_registry.abstract_store: Waiting up to 300 seconds for model version to finish creation. Model name: crop-recommendation, version 1\nCreated version '1' of model 'crop-recommendation'.",
+ "restart": " Container crop_recommendation_cours-api-1  Restarting\n Container crop_recommendation_cours-api-1  Started",
+ "ps_apres": "SERVICE    STATUS\napi        Up 10 seconds (healthy)\nmlflow     Up 2 minutes (healthy)\npostgres   Up 2 minutes (healthy)",
+ "health": [
+  200,
+  {
+   "status": "ok",
+   "version": "1",
+   "run_id": "2f63b6a9b0dd49f3a9f4ced6da22eae4"
+  }
+ ],
+ "riz": [
+  200,
+  {
+   "culture": "rice",
+   "version": "1"
+  }
+ ],
+ "panne": [
+  422,
+  {
+   "detail": [
+    {
+     "type": "less_than_equal",
+     "loc": [
+      "body",
+      "ph"
+     ],
+     "msg": "Input should be less than or equal to 14",
+     "input": 15.0,
+     "ctx": {
+      "le": 14.0
+     }
+    }
+   ]
+  }
+ ],
+ "journal": "{\"timestamp\": \"2026-12-11T13:53:35+00:00\", \"N\": 90, \"P\": 42, \"K\": 43, \"temperature\": 20.8, \"humidity\": 82.0, \"ph\": 6.5, \"rainfall\": 202.9, \"prediction\": \"rice\", \"model_version\": \"1\"}",
+ "simulate": "Scénario region-chaude : nouvelle région, 10 °C plus chaude.\n200 requêtes envoyées, 0 rejetée(s).\nCultures prédites les plus fréquentes : {'banana': 16, 'pomegranate': 15, 'maize': 13, 'kidneybeans': 13, 'coconut': 12}",
+ "drift": "200 requêtes comparées aux données d'entraînement.\n  N            p-value 0.667    (seuil 0.05) : ok\n  P            p-value 0.755    (seuil 0.05) : ok\n  K            p-value 0.416    (seuil 0.05) : ok\n  temperature  p-value 3.45e-114 (seuil 0.05) : DÉRIVE\n  humidity     p-value 0.597    (seuil 0.05) : ok\n  ph           p-value 0.1      (seuil 0.05) : ok\n  rainfall     p-value 0.353    (seuil 0.05) : ok\nVariables en dérive : 14%. Rapport : reports/drift_report.html\nDérive détectée : alerter, collecter de nouvelles données, réentraîner.\n~/crop_recommendation_cours\\.venv\\Lib\\site-packages\\evidently\\descriptors\\text_match.py:118: SyntaxWarning: invalid escape sequence '\\d'\n  \"\"\""
+}

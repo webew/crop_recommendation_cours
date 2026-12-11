@@ -4,7 +4,7 @@ Projet support du cours : recommander une culture (22 classes) à partir de 7 me
 
 **Manuel étudiant** : [`docs/manuel_etudiant.md`](docs/manuel_etudiant.md). Notions, lecture commentée du code et manipulations, étape par étape, pour suivre le cours en autonomie.
 
-**Vidéos** : [page des vidéos du cours](https://github.com/webew/crop_recommendation_cours/releases/tag/videos), une par étape (en cours de publication). Commencer par l'introduction : [Qu'est-ce que le MLOps ? (8 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/introduction.mp4), puis [Installation et passage d'une étape à l'autre (4 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/installation.mp4).
+**Vidéos** : [page des vidéos du cours](https://github.com/webew/crop_recommendation_cours/releases/tag/videos), une par étape (en cours de publication). Commencer par l'introduction : [Qu'est-ce que le MLOps ? (8 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/introduction.mp4), puis [L'application : ce qu'elle fait, comment s'en servir (5 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/application.mp4), puis [Installation et passage d'une étape à l'autre (4 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/installation.mp4).
 
 Le manuel et les liens vers les vidéos ne sont pas dans les fichiers des premières étapes : garder [la page GitHub du dépôt](https://github.com/webew/crop_recommendation_cours) ouverte dans le navigateur, elle affiche toujours la dernière version.
 

@@ -1,5 +1,6 @@
 """Les écrans redessinés des vidéos (commun à toutes les vidéos) : terminal, explorateur de fichiers, navigateur, loupe."""
 import re
+import sys
 
 import numpy as np
 from manim import (
@@ -10,7 +11,7 @@ from PIL import Image
 
 from outils_manim import CLAIR, GRIS, JAUNE, texte
 
-MONO = "Menlo"
+MONO = "Menlo" if sys.platform == "darwin" else "Consolas"   # la police à chasse fixe du système (absente, elle serait remplacée)
 FOND, BARRE, VERT = "#111f30", "#22344a", "#3ecf8e"
 
 

@@ -67,6 +67,8 @@ Durée totale indicative : une dizaine d'heures.
 
 **Vidéo** : [introduction, qu'est-ce que le MLOps ? (8 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/introduction.mp4)
 
+**Vidéo** : [l'application finale : ce qu'elle fait, comment elle est construite, comment s'en servir (5 min)](https://github.com/webew/crop_recommendation_cours/releases/download/videos/application.mp4)
+
 ### Le problème
 
 Un notebook est un excellent outil pour explorer des données et essayer des modèles. Il montre vite ses limites dès qu'un modèle doit être **réutilisé**, **partagé** ou **mis en service** :
