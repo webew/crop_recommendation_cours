@@ -36,6 +36,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-9` | API de prédiction | FastAPI : `/health`, `/predict` | |
 | `etape-10` | API en conteneur | `Dockerfile.api`, service `api` dans Docker Compose | |
 | `etape-11` | Image publiée et dépendances à jour | la CI publie l'image de l'API sur `ghcr.io` ; Dependabot propose les mises à jour | |
+| `etape-12` | Déploiement sur un serveur | `deploy/` : les images publiées sur un VPS, Nginx en HTTPS, MLflow joint par tunnel SSH | |
 
 ## Contenu
 
@@ -63,6 +64,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `.github/dependabot.yml` | Mises à jour automatiques des dépendances, proposées en pull requests |
 | `compose.yaml` | Services Docker : PostgreSQL, serveur MLflow, API |
 | `compose.ghcr.yaml` | Variante : l'API vient de l'image publiée au lieu d'être construite |
+| `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`) |
 | `Dockerfile.mlflow`, `Dockerfile.api` | Images du serveur MLflow et de l'API |
 | `.dockerignore` | Fichiers exclus des images (secrets, données, environnement) |
 | `.env.example` | Modèle du fichier des secrets `.env` (ignoré par Git) |
@@ -277,7 +279,7 @@ uv run pytest
 
 ### Publication de l'image
 
-Quand les tests passent, le job `image` construit `Dockerfile.api` et publie l'image sur GitHub Container Registry : `ghcr.io/webew/crop_recommendation_cours`. Il ne tourne que pour un push sur `main` ou d'un tag `etape-*`, jamais pour une pull request.
+Quand les tests passent, le job `image` construit deux images et les publie sur GitHub Container Registry, sous les mêmes étiquettes : `Dockerfile.api` donne `ghcr.io/webew/crop_recommendation_cours`, `Dockerfile.mlflow` donne `ghcr.io/webew/crop_recommendation_cours-mlflow` (une matrice lance les deux constructions en parallèle). Il ne tourne que pour un push sur `main` ou d'un tag `etape-*`, jamais pour une pull request.
 
 | Événement | Étiquettes de l'image |
 | --- | --- |
