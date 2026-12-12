@@ -1,0 +1,112 @@
+# Déploiement sur un serveur (VPS) : à copier sur le serveur avec .env.example (voir le manuel, étape 14).
+#
+# Trois services, venus des images publiées par la CI (étape 13) : rien n'est construit sur le serveur.
+#   postgres : la base de MLflow, sur le réseau interne seulement ;
+#   mlflow   : le serveur MLflow, joignable depuis le serveur lui-même (127.0.0.1:5001), donc par tunnel SSH ;
+#   api      : l'API de prédiction, sur 127.0.0.1:8000, où Nginx la joint pour la publier en HTTPS.
+#
+# Les valeurs viennent de .env, dans le même dossier : POSTGRES_*, IMAGE_TAG (et IMAGE pour un fork).
+
+name: crop
+
+x-durcissement: &durcissement # réglages communs, repris par chaque service (<<: *durcissement)
+    restart: unless-stopped # redémarre après un plantage ou un redémarrage du serveur
+    security_opt:
+        - no-new-privileges:true # aucun processus du conteneur ne peut gagner de droits en cours de route
+    logging:
+        driver: json-file
+        options:
+            max-size: 10m # journaux Docker plafonnés : 3 fichiers de 10 Mo par service
+            max-file: "3"
+
+services:
+    postgres:
+        <<: *durcissement
+        image: postgres:18
+        container_name: crop-postgres
+        env_file: .env
+        volumes:
+            - postgres_data:/var/lib/postgresql
+        networks:
+            - interne
+        mem_limit: 512m
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+            interval: 5s
+            retries: 10
+
+    mlflow:
+        <<: *durcissement
+        image: ${IMAGE:-ghcr.io/webew/crop_recommendation_cours}-mlflow:${IMAGE_TAG:?IMAGE_TAG absent de .env}
+        container_name: crop-mlflow
+        depends_on:
+            postgres:
+                condition: service_healthy
+        # 127.0.0.1 : port ouvert sur le serveur seulement. Sans ce préfixe, Docker l'ouvrirait sur Internet,
+        # en passant outre le pare-feu (UFW). Depuis le poste : ssh -N -L 5002:127.0.0.1:5001 <serveur>
+        ports:
+            - "127.0.0.1:${MLFLOW_PORT:-5001}:5000"
+        volumes:
+            - mlflow_artifacts:/mlartifacts
+        networks:
+            - interne # joindre postgres, être joint par l'api
+            - publication # un réseau interne ne peut pas publier de port : celui-ci porte 127.0.0.1:5001
+        environment:
+            # Les « jobs » de MLflow 3 (évaluations de modèles génératifs) lancent une dizaine de processus
+            # d'environ 280 Mo chacun, inutiles ici : 2,6 Go au total. Sans eux, il reste environ 800 Mo.
+            MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+        # L'image ne prévoit pas d'utilisateur : le serveur tourne en root dans le conteneur.
+        # cap_drop retire tous les privilèges d'administration du noyau ; il garde le droit d'écrire
+        # dans /mlartifacts, qui lui appartient.
+        cap_drop:
+            - ALL
+        mem_limit: 1536m
+        # --workers 2 : deux processus au lieu de quatre, pour limiter la mémoire.
+        # --allowed-hosts : noms sous lesquels le serveur accepte d'être appelé.
+        #   crop-mlflow:5000 : l'api, dans le réseau interne ; 127.0.0.1:* et localhost:* : le tunnel.
+        command: >
+            mlflow server
+            --host 0.0.0.0
+            --port 5000
+            --workers 2
+            --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@crop-postgres:5432/${POSTGRES_DB}
+            --artifacts-destination /mlartifacts
+            --allowed-hosts crop-mlflow:5000,localhost:*,127.0.0.1:*
+        healthcheck:
+            test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+            interval: 5s
+            start_period: 20s
+            retries: 10
+
+    api:
+        <<: *durcissement
+        image: ${IMAGE:-ghcr.io/webew/crop_recommendation_cours}:${IMAGE_TAG:?IMAGE_TAG absent de .env}
+        container_name: crop-api
+        depends_on:
+            mlflow:
+                condition: service_healthy
+        environment:
+            MLFLOW_TRACKING_URI: http://crop-mlflow:5000
+        # Ouvert sur le serveur seulement : Nginx (proxy_pass http://127.0.0.1:8000) le publie en HTTPS.
+        ports:
+            - "127.0.0.1:${API_PORT:-8000}:8000"
+        volumes:
+            - api_logs:/app/logs # journal des requêtes, conservé d'une version de l'image à l'autre
+        networks:
+            - interne
+            - publication
+        # L'image tourne déjà sous l'utilisateur app (Dockerfile.api) ; on retire en plus tous les privilèges.
+        cap_drop:
+            - ALL
+        mem_limit: 1g
+        # Le contrôle de santé est dans l'image (HEALTHCHECK de Dockerfile.api, route /health).
+
+networks:
+    interne:
+        internal: true # sans accès à Internet ni port publiable : postgres n'est joignable que d'ici
+    publication: {}
+
+volumes:
+    postgres_data:
+    mlflow_artifacts:
+    api_logs:

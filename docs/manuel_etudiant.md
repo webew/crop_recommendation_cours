@@ -29,6 +29,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 11 : journal des requêtes](#étape-11--journal-des-requêtes)
    - [Étape 12 : surveillance de la dérive](#étape-12--surveillance-de-la-dérive)
    - [Étape 13 : image publiée et dépendances à jour](#étape-13--image-publiée-et-dépendances-à-jour)
+   - [Étape 14 : déploiement sur un serveur](#étape-14--déploiement-sur-un-serveur)
 8. [Glossaire](#glossaire)
 9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -38,7 +39,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-10`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-14`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -121,7 +122,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Ce manuel couvre les phases 1 et 2 : tout ce qui se fait en local. La phase 3 (déploiement et automatisation) est en cours de rédaction : ses étapes 11 (journal des requêtes) et 12 (surveillance de la dérive) se font encore en local.
+Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14). Le déploiement continu et le réentraînement automatique sont en cours de rédaction.
 
 ### Le cycle de vie d'un modèle
 
@@ -1651,7 +1652,7 @@ Avec `127.0.0.1`, seul votre poste accède au serveur. Sans cette précision, n'
 <details>
 <summary>2. Dans <code>--backend-store-uri</code>, pourquoi l'hôte est-il <code>postgres</code> et non <code>localhost</code> ?</summary>
 
-Dans un conteneur, `localhost` désigne le conteneur lui-même. Les services d'un même fichier Compose communiquent par un réseau interne, où chacun est joignable par son nom de service.
+Dans un conteneur, `localhost` désigne le conteneur lui-même. Les services d'un même fichier Compose communiquent par un réseau privé, que Compose crée pour le projet (un réseau Docker), où chacun est joignable par son nom de service.
 </details>
 
 <details>
@@ -2726,6 +2727,296 @@ Ne pas fusionner. Lire l'erreur : la nouvelle version casse quelque chose (comme
 Une PR contient du code non relu : elle pourrait venir de n'importe qui, ou de Dependabot. La publier écraserait `latest` avec un code non validé. On publie seulement ce qui est fusionné sur `main`, ou marqué d'un tag.
 </details>
 
+## Étape 14 : déploiement sur un serveur
+
+### Pourquoi cette étape
+
+Jusqu'ici, tout tourne sur le poste : l'API n'est joignable que depuis `127.0.0.1`, et elle s'arrête quand on ferme l'ordinateur. Une application qui utilise le modèle a besoin d'une adresse **publique**, **stable** et **sécurisée** (HTTPS).
+
+L'étape 13 a préparé le terrain : les images de l'API et de MLflow sont publiées sur `ghcr.io`. Le serveur ne construit rien, il **télécharge les images testées par la CI** et les lance avec Docker Compose. Le code source n'a pas à être copié sur le serveur.
+
+Le partage des rôles :
+
+| Où | Quoi |
+| --- | --- |
+| Serveur (VPS) | PostgreSQL, MLflow et l'API, en continu ; Nginx publie l'API en HTTPS |
+| Poste | l'entraînement (`train`) et la promotion (`promote`), qui écrivent dans le MLflow du serveur à travers un tunnel SSH |
+
+Le serveur **sert** le modèle, le poste l'**entraîne** : le serveur n'a besoin ni des données ni des outils d'entraînement.
+
+### Notions
+
+**VPS** (*Virtual Private Server*). Machine virtuelle louée chez un hébergeur, avec une adresse IP publique, administrée par SSH.
+
+**Reverse proxy.** Serveur web placé devant une application : il reçoit les requêtes d'Internet (ports 80 et 443), gère le HTTPS et les transmet à l'application, qui n'est jamais exposée directement. Ici, **Nginx** transmet à l'API, sur `127.0.0.1:8000`.
+
+**Port lié à `127.0.0.1`.** `127.0.0.1:8000:8000` dans un fichier Compose ouvre le port 8000 **sur le serveur seulement** : il est joignable par Nginx, pas depuis Internet. Sans le préfixe `127.0.0.1`, Docker ouvre le port sur toutes les interfaces **et passe outre le pare-feu UFW** : c'est le piège de sécurité le plus courant avec Docker.
+
+**Réseau interne.** Réseau Docker déclaré `internal: true` : ses conteneurs se joignent entre eux, mais n'ont ni accès à Internet ni port publiable. PostgreSQL n'est que sur ce réseau.
+
+**Tunnel SSH.** `ssh -N -L 5002:127.0.0.1:5001 <serveur>` ouvre le port 5002 **du poste**, et tout ce qui y entre ressort sur le serveur, vers son `127.0.0.1:5001`. MLflow reste invisible d'Internet, mais le poste l'utilise comme s'il était local, de façon chiffrée.
+
+**Certificat HTTPS.** Prouve au navigateur que le serveur est bien celui du nom de domaine. **Let's Encrypt** en délivre gratuitement ; **certbot** les obtient, configure Nginx et les renouvelle.
+
+### Prérequis
+
+- Un VPS **Ubuntu** (processeur x86-64, comme les images publiées), avec Docker et le plugin Compose, accessible par SSH.
+- **Nginx** installé et fonctionnel, avec le pare-feu ouvert sur les ports 80 et 443.
+- Un **nom de domaine** (ou un sous-domaine) qui pointe vers l'adresse IP du VPS (enregistrement DNS `A`), pour le certificat HTTPS.
+- Environ 2 Go de mémoire libre et 5 Go de disque (images : 2,6 Go pour l'API, 1,2 Go pour MLflow, 0,7 Go pour PostgreSQL).
+
+Dans les commandes, `<serveur>` désigne la connexion SSH (`utilisateur@adresse`, ou un nom défini dans `~/.ssh/config`) et `crop.example.org` le nom de domaine.
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-14
+```
+
+Aucune dépendance ne change : ni `uv sync`, ni reconstruction d'image ne sont nécessaires.
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `deploy/compose.yaml` | nouveau : les trois services du serveur, à partir des images publiées |
+| `deploy/.env.example` | nouveau : modèle du fichier des secrets du serveur |
+| `deploy/nginx-crop.conf` | nouveau : site Nginx qui publie l'API |
+
+Seuls ces trois fichiers vont sur le serveur. Le reste du dépôt reste sur le poste.
+
+**Sur `main`, avant cette étape.** Le job `image` de la CI publie aussi l'image du serveur MLflow, `ghcr.io/webew/crop_recommendation_cours-mlflow`, sous les mêmes étiquettes que celle de l'API. Une **matrice** lance le même job deux fois, en parallèle, une fois par `Dockerfile` :
+
+```yaml
+strategy:
+    matrix:
+        include:
+            - dockerfile: Dockerfile.api
+              image: ghcr.io/${{ github.repository }}
+            - dockerfile: Dockerfile.mlflow
+              image: ghcr.io/${{ github.repository }}-mlflow
+```
+
+Le serveur n'a donc rien à construire, pas même l'image de MLflow (`git diff etape-13 etape-14 -- .github/workflows/ci.yml`).
+
+### Lecture du code : `deploy/compose.yaml`
+
+Mêmes trois services qu'à l'étape 10, avec cinq différences.
+
+**1. Des images, pas de construction.**
+
+```yaml
+mlflow:
+    image: ${IMAGE:-ghcr.io/webew/crop_recommendation_cours}-mlflow:${IMAGE_TAG:?IMAGE_TAG absent de .env}
+api:
+    image: ${IMAGE:-ghcr.io/webew/crop_recommendation_cours}:${IMAGE_TAG:?IMAGE_TAG absent de .env}
+```
+
+La CI publie les deux images sous les mêmes étiquettes. `${IMAGE_TAG:?…}` arrête Compose avec ce message si la variable manque, au lieu de télécharger une image au hasard.
+
+**2. Deux réseaux.**
+
+```yaml
+networks:
+    interne:
+        internal: true
+    publication: {}
+```
+
+| Service | Réseaux | Pourquoi |
+| --- | --- | --- |
+| postgres | `interne` | joint par MLflow seulement |
+| mlflow | `interne`, `publication` | `publication` porte son port `127.0.0.1:5001` (un réseau interne ne peut pas publier de port) |
+| api | `interne`, `publication` | joint MLflow par `interne` ; `publication` porte son port `127.0.0.1:8000` |
+
+**3. Des ports sur `127.0.0.1` seulement.** `127.0.0.1:5001` pour MLflow (le tunnel), `127.0.0.1:8000` pour l'API (Nginx). Rien n'est ouvert sur Internet par Docker.
+
+**4. Du durcissement**, commun aux trois services grâce à une ancre YAML (`&durcissement`, reprise par `<<: *durcissement`) :
+
+| Réglage | Effet |
+| --- | --- |
+| `restart: unless-stopped` | redémarrage après un plantage ou un redémarrage du serveur |
+| `no-new-privileges` | aucun processus ne peut gagner de droits en cours de route |
+| `logging` | journaux Docker plafonnés à 3 × 10 Mo par service, pour ne pas remplir le disque |
+| `cap_drop: ALL` (mlflow, api) | retire les privilèges d'administration du noyau ; PostgreSQL les garde, car son image démarre en root puis passe à l'utilisateur `postgres` |
+| `mem_limit` | un service qui s'emballe est arrêté avant de priver le serveur de mémoire |
+
+**5. MLflow allégé.**
+
+```yaml
+environment:
+    MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+command: >
+    mlflow server
+    --workers 2
+    ...
+    --allowed-hosts crop-mlflow:5000,localhost:*,127.0.0.1:*
+```
+
+- Les « jobs » de MLflow 3 servent à évaluer des modèles génératifs. Ils lancent une dizaine de processus, 2,6 Go au total : sans cette variable, le conteneur dépasse sa limite de mémoire et il est tué (code 137).
+- `--allowed-hosts` : l'API appelle MLflow sous le nom `crop-mlflow:5000` ; le tunnel, sous `127.0.0.1`.
+
+Les conteneurs portent des noms fixes (`container_name: crop-…`) : un serveur héberge souvent plusieurs applications, et ces noms évitent qu'un `api` ou un `postgres` générique désigne le conteneur d'une autre.
+
+### Lecture : `deploy/nginx-crop.conf`
+
+```nginx
+server {
+    listen 80;
+    server_name crop.example.org;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+- `server_name` : Nginx choisit le site d'après le nom demandé ; un même Nginx sert plusieurs sites.
+- `proxy_pass` : la requête est transmise à l'API, publiée par Docker sur le serveur seulement.
+- `proxy_set_header` : l'API voit le nom demandé, l'adresse du client et le protocole d'origine (`https`), au lieu de ceux de Nginx.
+- Le fichier n'écoute que sur le port 80 : `certbot --nginx` y ajoute ensuite le port 443, les certificats et la redirection de HTTP vers HTTPS.
+
+### Manipulations
+
+**1. Copier les fichiers** (depuis le poste, à la racine du dépôt) :
+
+```bash
+ssh <serveur> mkdir -p crop
+scp deploy/compose.yaml deploy/.env.example deploy/nginx-crop.conf <serveur>:crop/
+```
+
+**2. Créer le fichier des secrets et démarrer** (sur le serveur) :
+
+```bash
+ssh <serveur>
+cd ~/crop
+install -m 600 /dev/null .env      # fichier vide, lisible par son propriétaire seulement
+sed "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 32)/" .env.example > .env
+ls -l .env                         # attendu : -rw-------
+docker compose config --quiet      # aucune sortie : fichier valide, variables trouvées
+docker compose up -d
+docker compose ps
+```
+
+`openssl rand -hex 32` produit un mot de passe aléatoire de 64 caractères, que personne n'a besoin de connaître : MLflow le lit dans `.env`.
+
+Attendu : `crop-postgres` et `crop-mlflow` en `healthy`, `crop-api` en `Restarting`. C'est normal : le registre du serveur est vide, l'API s'arrête avec le message `Alias champion introuvable…`, et Docker la relance. Elle démarrera après la première promotion.
+
+**3. Publier l'API avec Nginx** (sur le serveur) :
+
+```bash
+sed -i "s/crop.example.org/<votre domaine>/" nginx-crop.conf
+sudo cp nginx-crop.conf /etc/nginx/sites-available/crop
+sudo ln -s /etc/nginx/sites-available/crop /etc/nginx/sites-enabled/crop
+sudo nginx -t                      # attendu : syntax is ok, test is successful
+sudo systemctl reload nginx
+sudo certbot --nginx -d <votre domaine>
+```
+
+`nginx -t` vérifie toute la configuration **avant** le rechargement : une erreur dans ce fichier couperait aussi les autres sites du serveur.
+
+**4. Entraîner et promouvoir le premier modèle** (depuis le poste). Dans un premier terminal, le tunnel, laissé ouvert :
+
+```bash
+ssh -N -L 5002:127.0.0.1:5001 <serveur>
+```
+
+Le port 5002 du poste, et non 5001 : le MLflow local du cours garde le 5001, et on ne confond pas les deux serveurs. Interface du MLflow du serveur : <http://127.0.0.1:5002>.
+
+Dans un second terminal, à la racine du dépôt :
+
+```bash
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5002   # PowerShell : $env:MLFLOW_TRACKING_URI = "http://127.0.0.1:5002"
+uv run train
+uv run promote
+```
+
+`MLFLOW_TRACKING_URI` l'emporte sur `mlflow.tracking_uri` de `config/config.yaml` (étape 5) : rien à modifier dans le dépôt. Le modèle passe par le tunnel, et MLflow le range dans le volume `mlflow_artifacts` du serveur. Les tags `git_commit` et `data_md5` relient ce modèle au code et aux données du poste, comme en local.
+
+**5. Vérifier**, depuis n'importe où :
+
+```bash
+curl https://<votre domaine>/health
+curl -X POST https://<votre domaine>/predict -H "Content-Type: application/json" \
+     -d '{"N": 90, "P": 42, "K": 43, "temperature": 20.8, "humidity": 82.0, "ph": 6.5, "rainfall": 202.9}'
+# → {"culture":"rice","version":"1"}
+```
+
+Documentation interactive : `https://<votre domaine>/docs`. Si l'API était encore en `Restarting`, elle a démarré seule après la promotion ; sinon : `docker compose restart api` sur le serveur.
+
+**6. Vérifier ce qui n'est pas exposé**, depuis le poste :
+
+```bash
+curl -m 5 http://<adresse IP du serveur>:8000/health    # attendu : échec (délai dépassé ou connexion refusée)
+curl -m 5 http://<adresse IP du serveur>:5001/          # attendu : échec
+```
+
+### Exploitation
+
+Sur le serveur, dans `~/crop` :
+
+| Besoin | Commande |
+| --- | --- |
+| Nouveau champion promu | `docker compose restart api` (le modèle est chargé au démarrage) |
+| Nouvelle version des images | changer `IMAGE_TAG` dans `.env`, puis `docker compose up -d` |
+| Revenir à la version précédente | remettre l'ancienne valeur de `IMAGE_TAG`, puis `docker compose up -d` |
+| État des services | `docker compose ps` |
+| Journal d'un service | `docker compose logs --tail 50 api` |
+| Mémoire utilisée | `docker stats --no-stream` |
+
+Ne jamais lancer `docker compose down -v` sur le serveur : `-v` supprime les volumes, donc la base, les modèles et le journal des requêtes.
+
+Surveiller la dérive des **vraies** requêtes : copier le journal du serveur sur le poste, puis lancer `drift` comme à l'étape 12.
+
+```bash
+ssh <serveur> 'cd crop && docker compose exec -T api cat logs/requests.jsonl' > logs/requests.jsonl
+uv run drift
+```
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `permission denied … docker.sock` | l'utilisateur n'est pas dans le groupe `docker` | préfixer les commandes Docker par `sudo`, ou `sudo usermod -aG docker $USER` puis se reconnecter |
+| `IMAGE_TAG absent de .env` | `.env` absent ou incomplet | recréer `.env` (manipulation 2) |
+| `no matching manifest for linux/arm64` | serveur à processeur ARM ; les images sont publiées pour x86-64 seulement | choisir un VPS x86-64 |
+| `crop-mlflow` redémarre, `OOMKilled` dans `docker inspect crop-mlflow` | mémoire insuffisante | vérifier `MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"`, libérer de la mémoire sur le serveur |
+| `502 Bad Gateway` dans le navigateur | Nginx fonctionne, l'API ne répond pas : pas encore de champion, ou API en cours de démarrage | `docker compose ps`, `docker compose logs --tail 20 api` |
+| `bind: address already in use` au démarrage | port 8000 ou 5001 déjà pris sur le serveur | choisir un autre port dans `.env` (`API_PORT=8001`, `MLFLOW_PORT=5003`), et le reporter dans `proxy_pass` ou dans le tunnel |
+| `certbot` échoue (`Challenge failed`) | le domaine ne pointe pas encore vers le serveur, ou le port 80 est fermé | vérifier l'enregistrement DNS (`dig +short <votre domaine>`) et `sudo ufw status` |
+| `train` : `Connection refused` | tunnel fermé | relancer `ssh -N -L 5002:127.0.0.1:5001 <serveur>` dans un autre terminal |
+| `train` écrit dans le MLflow local | `MLFLOW_TRACKING_URI` non défini dans ce terminal | `export MLFLOW_TRACKING_URI=http://127.0.0.1:5002`, puis relancer |
+
+### Questions de compréhension
+
+<details>
+<summary>1. Pourquoi le serveur télécharge-t-il des images au lieu de recevoir le code ?</summary>
+
+Pour faire tourner exactement ce que la CI a testé (étape 13). Le serveur n'a besoin ni du code, ni de uv, ni des outils de construction : moins de choses à installer, à mettre à jour et à sécuriser. Et `IMAGE_TAG` dit précisément quelle version tourne.
+</details>
+
+<details>
+<summary>2. Que se passerait-il avec <code>"8000:8000"</code> au lieu de <code>"127.0.0.1:8000:8000"</code> ?</summary>
+
+L'API serait joignable directement sur `http://<adresse IP>:8000`, sans HTTPS, en contournant Nginx, et même si UFW bloque le port 8000 : Docker écrit ses propres règles de pare-feu, qui passent avant celles d'UFW.
+</details>
+
+<details>
+<summary>3. Pourquoi ne pas exposer MLflow sur Internet, comme l'API ?</summary>
+
+L'interface de MLflow n'a pas d'authentification : n'importe qui pourrait lire les runs, télécharger les modèles, ou promouvoir un autre champion et changer ce que sert l'API. Le tunnel SSH réserve l'accès à ceux qui ont une clé SSH du serveur.
+</details>
+
+<details>
+<summary>4. Pourquoi entraîner sur le poste plutôt que sur le serveur ?</summary>
+
+L'entraînement demande les données (DVC), le code et ses dépendances, et du calcul ponctuel ; le serveur, lui, doit rester disponible pour répondre aux requêtes. Grâce au tunnel, le modèle entraîné sur le poste arrive quand même dans le registre du serveur, avec ses tags de traçabilité. L'étape suivante automatisera ce cycle.
+</details>
+
 ---
 
 ## Glossaire
@@ -2769,10 +3060,14 @@ Une PR contient du code non relu : elle pourrait venir de n'importe qui, ou de D
 | Paramètre (MLflow) | réglage d'entrée enregistré dans un run |
 | p-value | probabilité d'un écart au moins aussi grand si rien n'a changé ; petite p-value : dérive |
 | Pli (*fold*) | une des parts du jeu d'entraînement en validation croisée |
+| Port lié à `127.0.0.1` | port publié par Docker sur la machine seulement, injoignable depuis Internet |
 | Promotion | désignation d'un nouveau champion |
 | Référence (surveillance) | données auxquelles on compare les requêtes reçues : le jeu d'entraînement |
 | Registre d'images | serveur qui stocke et distribue des images Docker : `ghcr.io`, Docker Hub |
 | Registre de modèles | catalogue des versions de modèles retenues |
+| Réseau Docker | réseau virtuel qui relie des conteneurs ; chacun y est joignable par son nom ; Compose en crée un par projet |
+| Réseau interne (Docker) | réseau sans accès à Internet ni port publiable (`internal: true`) |
+| Reverse proxy | serveur web placé devant une application : HTTPS, puis transmission des requêtes (Nginx) |
 | Run | exécution enregistrée dans MLflow |
 | Schéma | description des données attendues |
 | Signature | description des entrées et sorties d'un modèle |
@@ -2780,8 +3075,10 @@ Une PR contient du code non relu : elle pourrait venir de n'importe qui, ou de D
 | Stratification | découpage qui conserve la proportion de chaque classe |
 | Tag (MLflow) | information libre attachée à un run |
 | Test automatisé | fonction qui exécute du code et vérifie le résultat |
+| Tunnel SSH | port du poste relié, par une connexion SSH chiffrée, à un port du serveur |
 | uv | outil de gestion de Python et des dépendances |
 | Validation croisée | évaluation répétée sur plusieurs plis du jeu d'entraînement |
+| VPS | machine virtuelle louée, avec une adresse IP publique, administrée par SSH |
 | Volume Docker | stockage qui survit aux conteneurs |
 | YAML | format texte lisible, utilisé pour la configuration |
 
@@ -2843,5 +3140,7 @@ Une PR contient du code non relu : elle pourrait venir de n'importe qui, ou de D
 | `docker compose cp api:app/logs/requests.jsonl logs/` | copier le journal sur le poste (étape 12) |
 | `docker compose -f compose.yaml -f compose.ghcr.yaml up -d` | démarrer avec l'image publiée sur `ghcr.io` (étape 13) |
 | `docker compose images api` | image utilisée par le service `api` (étape 13) |
+| `ssh -N -L 5002:127.0.0.1:5001 <serveur>` | tunnel vers le MLflow du serveur (étape 14) |
+| `docker compose config --quiet` | vérifier le fichier Compose et ses variables (étape 14) |
 | `docker compose down` | arrêter ; les données sont conservées |
 | `docker compose down -v` | arrêter et supprimer les données |
