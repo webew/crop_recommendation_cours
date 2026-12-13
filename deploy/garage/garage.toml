@@ -1,0 +1,19 @@
+# Configuration de Garage (étape 16) : un seul serveur, à copier dans /opt/apps/garage avec compose.yaml.
+# Le secret (rpc_secret) n'est pas ici : il vient de .env, par la variable GARAGE_RPC_SECRET.
+
+metadata_dir = "/var/lib/garage/meta" # l'index : buckets, clés, liste des objets (une base SQLite)
+data_dir = "/var/lib/garage/data"     # le contenu des objets, découpé en blocs
+db_engine = "sqlite"
+
+# Garage est fait pour répartir chaque objet sur plusieurs serveurs. Ici, un seul : chaque objet n'existe
+# qu'en un exemplaire, d'où la copie de sauvegarde (sauvegarder.sh).
+replication_factor = 1
+
+# Dialogue entre serveurs Garage (et avec la commande d'administration) : dans le conteneur seulement.
+rpc_bind_addr = "[::]:3901"
+rpc_public_addr = "127.0.0.1:3901"
+
+[s3_api]
+api_bind_addr = "[::]:3900" # l'API S3, publiée sur 127.0.0.1:3900 du serveur (compose.yaml)
+s3_region = "garage"        # les clients S3 doivent annoncer cette région (DVC : region = garage)
+root_domain = ".s3.garage.localhost"

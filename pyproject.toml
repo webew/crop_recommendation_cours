@@ -27,6 +27,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "dvc-s3>=3.3.0", # DVC vers un stockage S3 (étape 16) : sur le poste seulement, pas dans l'image de l'API
     "jupyterlab>=4.6.5",
     "pytest>=9.2.0",
     "ruff>=0.17.3",

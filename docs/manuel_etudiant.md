@@ -31,6 +31,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 13 : image publiée et dépendances à jour](#étape-13--image-publiée-et-dépendances-à-jour)
    - [Étape 14 : déploiement sur un serveur](#étape-14--déploiement-sur-un-serveur)
    - [Étape 15 : déploiement continu et sauvegardes](#étape-15--déploiement-continu-et-sauvegardes)
+   - [Étape 16 : stockage objet (S3)](#étape-16--stockage-objet-s3)
 8. [Glossaire](#glossaire)
 9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -40,7 +41,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-15`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-16`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -123,7 +124,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15). La surveillance en production et le réentraînement automatique sont en cours de rédaction.
+Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15), et range les données dans un stockage objet S3 (étape 16). La surveillance en production et le réentraînement automatique sont en cours de rédaction.
 
 ### Le cycle de vie d'un modèle
 
@@ -3327,7 +3328,7 @@ sudo cp crop-sauvegarde.service crop-sauvegarde.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now crop-sauvegarde.timer
 sudo systemctl start crop-sauvegarde              # une première sauvegarde, tout de suite
-journalctl -u crop-sauvegarde -n 5 --no-pager      # → Sauvegarde /var/backups/crop/crop_… : 1.2M, 1 version(s)…
+sudo journalctl -u crop-sauvegarde -n 5 --no-pager      # → Sauvegarde /var/backups/crop/crop_… : 1.2M, 1 version(s)…
 systemctl list-timers crop-sauvegarde             # prochaine exécution
 sudo ls -l /var/backups/crop/
 ```
@@ -3379,9 +3380,9 @@ L'archive contient les modèles et l'historique de MLflow, mais aucun mot de pas
 | Déployer une version à la main | serveur | `cd /opt/apps/crop && SSH_ORIGINAL_COMMAND="deployer sha-<commit>" ./deployer.sh` |
 | Nouveau champion promu | serveur | `docker compose restart api` ; un déploiement redémarre aussi l'API, qui recharge le champion |
 | Sauvegarder maintenant | serveur | `sudo systemctl start crop-sauvegarde` |
-| Résultats des sauvegardes | serveur | `journalctl -u crop-sauvegarde --since -7d` |
+| Résultats des sauvegardes | serveur | `sudo journalctl -u crop-sauvegarde --since -7d` |
 
-Une sauvegarde ratée apparaît en rouge dans `systemctl status crop-sauvegarde` : c'est l'étape 16, la surveillance, qui préviendra sans qu'on ait à regarder.
+Une sauvegarde ratée apparaît en rouge dans `systemctl status crop-sauvegarde` : c'est l'étape 17, la surveillance, qui préviendra sans qu'on ait à regarder.
 
 ### Pièges fréquents
 
@@ -3395,7 +3396,7 @@ Une sauvegarde ratée apparaît en rouge dans `systemctl status crop-sauvegarde`
 | `.env: Permission denied` dans le job | `.env` a perdu son groupe (`sed -i` ou éditeur qui remplace le fichier) | `sudo chgrp deploiement .env && chmod 660 .env` |
 | `La version … ne démarre pas : retour à la version …` | l'API de la nouvelle version ne démarre pas ; son journal est dans la sortie du job | lire le journal, corriger, pousser ; la production n'a pas été interrompue plus de quelques secondes |
 | le job `deploy` passe, `Vérifier l'API` échoue | `SITE_URL` absente ou fausse, ou Nginx ne publie pas l'API | `curl https://<votre domaine>/health` depuis le poste |
-| `crop-sauvegarde.service: Failed` | un conteneur arrêté, ou disque plein | `journalctl -u crop-sauvegarde -n 20` ; `df -h` |
+| `crop-sauvegarde.service: Failed` | un conteneur arrêté, ou disque plein | `sudo journalctl -u crop-sauvegarde -n 20` ; `df -h` |
 | `pg_restore: error: … already exists` | `--clean --if-exists` oublié | relancer la commande complète de la manipulation 8 |
 
 ### Questions de compréhension
@@ -3432,6 +3433,365 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 
 ---
 
+## Étape 16 : stockage objet (S3)
+
+### Pourquoi cette étape
+
+Depuis l'étape 2, DVC range les données dans un dossier à côté du dépôt, **sur le poste**. Trois limites :
+
+- **Un seul exemplaire, sur un ordinateur portable.** Disque perdu, poste volé : les données disparaissent, et avec elles la version qui a entraîné le champion. Le tag `data_md5` du modèle désigne alors un fichier que plus personne ne possède.
+- **Personne d'autre n'y accède.** Un collègue qui clone le dépôt reçoit les étiquettes `.dvc`, pas les données. Le serveur non plus.
+- **La surveillance en production** (étape suivante) devra comparer, sur le serveur, les requêtes reçues aux données qui ont entraîné le champion.
+
+La solution habituelle est un **stockage objet** compatible S3, joignable par le poste, par le serveur et par les collègues. Cette étape l'installe sur le serveur, avec **Garage**, et y branche DVC. Elle ajoute les données à la sauvegarde nocturne.
+
+```text
+ POSTE                                         SERVEUR
+ dvc push / dvc pull ─── tunnel SSH ───► 127.0.0.1:3900 ─► Garage (/opt/apps/garage)
+                                                            bucket crop-donnees
+                                                                  │ réseau Docker « stockage »
+ chaque nuit, sauvegarder.sh ─► rclone (clé en lecture seule) ◄───┘
+                                  └─► /var/backups/crop/donnees/
+```
+
+### Notions
+
+**Stockage objet (S3).** On y range des **objets** : un contenu, sous un nom (la **clé de l'objet**, par exemple `dvc/files/md5/5e/743dd4…`). Il n'y a ni dossiers, ni modification partielle : on dépose, on lit ou on supprime un objet entier, par HTTP. S3 est le service d'Amazon. Son API est devenue un standard, proposé par OVH, Scaleway, Google… et par des logiciels à installer soi-même.
+
+**Bucket.** Conteneur d'objets, désigné par un nom (`crop-donnees`). Les droits d'accès se donnent bucket par bucket.
+
+**Clé d'accès.** Couple identifiant (`GK…`) et secret, qui sert à signer chaque requête. **Une clé par usage**, avec ses droits : le poste lit et écrit, la sauvegarde ne fait que lire. Une clé se supprime sans toucher aux autres.
+
+**Point d'accès (*endpoint*) et région.** Le point d'accès est l'adresse du service S3 : `http://127.0.0.1:3900` à travers le tunnel, ou `https://s3.gra.io.cloud.ovh.net` chez OVH. La région fait partie de la signature des requêtes ; Garage attend `garage`.
+
+**Garage.** Logiciel libre de stockage objet compatible S3, développé par l'association Deuxfleurs et prévu pour de petits serveurs : un seul programme, quelques mégaoctets de mémoire. MinIO, souvent cité, n'est plus maintenu dans sa version libre.
+
+**rclone.** Outil en ligne de commande qui copie des fichiers entre stockages : dossiers, buckets S3 de n'importe quel fournisseur. Ici, il sauvegarde le bucket et le restaure. Il servirait aussi à changer de fournisseur.
+
+### Prérequis
+
+- L'étape 15 faite : l'application tourne dans `/opt/apps/crop`, la sauvegarde est installée.
+- Sur le serveur : environ 300 Mo de mémoire libre et 200 Mo de disque (image de Garage : 100 Mo, plus les données).
+- Sur le poste : les données dans le cache DVC. Vérifiez, **avant** de changer d'étape, que `uv run dvc status` répond `Data and pipelines are up to date.`
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-16
+uv sync                  # nouvelle dépendance : dvc-s3
+```
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `deploy/garage/compose.yaml` | nouveau : Garage, une application à part du serveur |
+| `deploy/garage/garage.toml` | nouveau : sa configuration |
+| `deploy/garage/.env.example` | nouveau : modèle de son fichier de secrets |
+| `.dvc/config` | nouveau stockage par défaut, `stockage`, sur S3 ; `local_storage` reste déclaré |
+| `pyproject.toml`, `uv.lock` | `dvc-s3` (DVC sur S3), dans le groupe `dev` : il ne sert que sur le poste, l'image de l'API ne le contient pas |
+| `deploy/sauvegarder.sh`, `deploy/crop-sauvegarde.service` | la sauvegarde copie aussi le bucket |
+
+### Lecture : `deploy/garage/compose.yaml`
+
+```yaml
+name: garage
+
+services:
+    garage:
+        image: dxflrs/garage:v2.6.0
+        container_name: garage
+        environment:
+            GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?GARAGE_RPC_SECRET absent de .env}
+        volumes:
+            - ./garage.toml:/etc/garage.toml:ro
+            - garage_meta:/var/lib/garage/meta
+            - garage_data:/var/lib/garage/data
+        ports:
+            - "127.0.0.1:3900:3900"
+        networks:
+            - stockage
+        healthcheck:
+            test: ["CMD", "/garage", "status"]
+
+networks:
+    stockage:
+        name: stockage
+```
+
+- **Une application à part** (`name: garage`, dossier `/opt/apps/garage`), et non un quatrième service de la pile `crop`. D'autres applications du serveur peuvent l'utiliser, et un déploiement de l'API ne la touche jamais.
+- **Version épinglée** (`v2.6.0`), comme `postgres:18` : un logiciel qui garde des données ne change pas de version par surprise.
+- **Deux volumes** : `meta` contient l'index (buckets, clés, liste des objets, dans une base SQLite), `data` le contenu des objets.
+- **`127.0.0.1:3900`** : le serveur seulement, comme MLflow ; le poste y passe par un tunnel SSH.
+- **Le réseau `stockage`**, au nom fixe (sans le préfixe `garage_` que Compose ajoute d'habitude) : les conteneurs d'autres applications s'y joignent et appellent Garage sous le nom `garage:3900`. La sauvegarde l'utilise dès cette étape, la surveillance le fera à l'étape suivante.
+- **Le contrôle de santé** appelle `garage status` : l'image ne contient que le programme `garage`, sans shell ni `curl`.
+- Le même durcissement que la pile `crop` (`cap_drop`, `no-new-privileges`, journaux plafonnés), et `mem_limit: 256m` ; Garage en utilise moins de 10 Mo.
+
+### Lecture : `deploy/garage/garage.toml`
+
+```toml
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+db_engine = "sqlite"
+replication_factor = 1
+
+[s3_api]
+api_bind_addr = "[::]:3900"
+s3_region = "garage"
+```
+
+- `replication_factor = 1` : Garage est conçu pour copier chaque objet sur plusieurs serveurs. Avec un seul serveur, chaque objet n'existe qu'**une fois** : la copie de sauvegarde est indispensable.
+- `s3_region` : le nom de région que les clients doivent annoncer.
+- Le secret `rpc_secret` (dialogue entre serveurs Garage et commande d'administration) n'est pas dans ce fichier : il vient de `.env`, par la variable `GARAGE_RPC_SECRET`.
+
+### Lecture : `.dvc/config`
+
+```ini
+[core]
+    remote = stockage
+['remote "local_storage"']
+    url = ../../crop_recommendation_cours_storage
+['remote "stockage"']
+    url = s3://crop-donnees/dvc
+    endpointurl = http://127.0.0.1:3900
+    region = garage
+```
+
+- `url` : le bucket `crop-donnees`, et un préfixe `dvc/` pour ranger ces objets à part d'autres usages du même bucket. Les objets gardent l'organisation de l'étape 2 : `dvc/files/md5/5e/743dd4…`.
+- `endpointurl` : sans ce réglage, DVC s'adresserait à Amazon. `127.0.0.1:3900` est l'entrée du tunnel, **la même pour tous** : ce fichier, versionné, convient à chaque étudiant, avec son propre serveur.
+- **Aucun identifiant ici.** Le dépôt est public, et chacun a sa propre clé : les identifiants vont dans `.dvc/config.local`, que Git ignore (`.dvc/.gitignore`).
+- `remote = stockage` : `dvc push` et `dvc pull` utilisent désormais S3. `local_storage` reste déclaré, utilisable avec `-r local_storage`.
+
+Commandes qui ont produit ce fichier :
+
+```bash
+uv add --dev dvc-s3
+uv run dvc remote add -d stockage s3://crop-donnees/dvc
+uv run dvc remote modify stockage endpointurl http://127.0.0.1:3900
+uv run dvc remote modify stockage region garage
+```
+
+### Lecture du code : la sauvegarde des données (`deploy/sauvegarder.sh`)
+
+```bash
+cles="$(dirname "$(readlink -f "$0")")/stockage.env"
+install -d -m 700 "$DOSSIER/donnees"
+rclone() {
+    docker run --rm --network stockage --env-file "$cles" \
+        --cap-drop ALL --security-opt no-new-privileges \
+        -e RCLONE_CONFIG=/dev/null -e RCLONE_CONFIG_GARAGE_TYPE=s3 -e RCLONE_CONFIG_GARAGE_PROVIDER=Other \
+        -e RCLONE_CONFIG_GARAGE_ENDPOINT=http://garage:3900 -e RCLONE_CONFIG_GARAGE_REGION=garage \
+        -v "$DOSSIER/donnees:/donnees" rclone/rclone:1.76.1 "$@"
+}
+rclone copy garage:crop-donnees /donnees
+rclone check --one-way --log-level ERROR garage:crop-donnees /donnees
+```
+
+- **rclone dans un conteneur**, sur le réseau `stockage` : rien à installer sur le serveur. Les variables `RCLONE_CONFIG_GARAGE_*` décrivent un stockage nommé `garage`, sans fichier de configuration. `garage:crop-donnees` désigne alors le bucket.
+- **Une clé en lecture seule**, `crop-sauvegarde`, dans `stockage.env`, à root et en `600`. Volée, elle ne permet ni de modifier ni d'effacer les données.
+- **`copy`, et non `sync`** : `copy` ajoute ce qui manque et ne supprime rien. Un objet effacé par erreur dans le bucket reste dans la copie ; `sync` effacerait aussi la copie.
+- **Une seule copie, complétée chaque nuit**, et non une par jour comme pour MLflow. DVC ne modifie jamais un objet : il range chaque version sous son empreinte. Une copie par jour dupliquerait des fichiers identiques.
+- `check --one-way` vérifie que chaque objet du bucket est dans la copie, avec la même empreinte. C'est l'équivalent du `tar -tzf` de l'étape 15.
+- **En dernier** dans le script : si cette partie échoue, la sauvegarde de MLflow est déjà en place. Le service se termine quand même en erreur, visible dans `systemctl status crop-sauvegarde`.
+
+### Manipulations
+
+**1. Copier les fichiers** (depuis le poste, à la racine du dépôt) :
+
+```bash
+ssh -t <serveur> 'sudo install -d -o "$USER" -g "$USER" /opt/apps/garage'
+scp deploy/garage/compose.yaml deploy/garage/garage.toml deploy/garage/.env.example <serveur>:/opt/apps/garage/
+```
+
+**2. Créer le secret et démarrer** (sur le serveur) :
+
+```bash
+cd /opt/apps/garage
+install -m 600 /dev/null .env
+echo "GARAGE_RPC_SECRET=$(openssl rand -hex 32)" > .env
+docker compose up -d --wait        # → Container garage Healthy
+alias garage='docker exec -e RUST_LOG=warn garage /garage'
+garage status                      # un nœud, « NO ROLE ASSIGNED »
+```
+
+- `>` vide `.env` et le réécrit, sans changer ses droits (`600`).
+- L'alias raccourcit la commande d'administration, qui s'exécute **dans** le conteneur. Il ne vaut que pour ce terminal. `RUST_LOG=warn` masque les messages d'information de Garage.
+
+**3. Initialiser Garage** (sur le serveur) :
+
+```bash
+garage layout assign -z dc1 -c 10G <ID affiché par garage status>
+garage layout apply --version 1
+garage bucket create crop-donnees
+garage key create crop-poste
+garage bucket allow --read --write crop-donnees --key crop-poste
+garage key create crop-sauvegarde
+garage bucket allow --read crop-donnees --key crop-sauvegarde
+garage bucket info crop-donnees    # → RW crop-poste, R crop-sauvegarde
+```
+
+- `layout` : la **disposition**, c'est-à-dire quels serveurs stockent quoi. Ici, un seul serveur, dans une zone nommée `dc1`. `-c 10G` annonce une capacité, qui sert à répartir les données entre plusieurs serveurs ; ce n'est pas un quota. `apply --version 1` met en service cette première disposition. Sans elle, Garage refuse de stocker quoi que ce soit.
+- `key create` affiche l'identifiant (`Key ID`) et le secret (`Secret key`) de la clé. Ils restent consultables avec `garage key info <nom> --show-secret`.
+- `bucket allow` donne à une clé des droits sur un bucket : `crop-poste` lit et écrit, `crop-sauvegarde` lit seulement.
+
+**4. Brancher le poste.** Dans un premier terminal, le tunnel, laissé ouvert :
+
+```bash
+ssh -N -L 3900:127.0.0.1:3900 <serveur>
+# ou, avec MLflow dans le même tunnel :
+ssh -N -L 5002:127.0.0.1:5001 -L 3900:127.0.0.1:3900 <serveur>
+```
+
+Dans un second terminal, à la racine du dépôt, avec l'identifiant et le secret de `crop-poste` (manipulation 3) :
+
+```bash
+uv run dvc remote modify --local stockage access_key_id <Key ID>
+uv run dvc remote modify --local stockage secret_access_key <Secret key>
+git status                         # → aucune modification : .dvc/config.local est ignoré par Git
+uv run dvc push                    # → 1 file pushed
+uv run dvc status -c               # → Cache and remote 'stockage' are in sync.
+```
+
+`--local` écrit dans `.dvc/config.local`, et non dans `.dvc/config`. `dvc status -c` (*cloud*) compare le cache du poste au stockage distant.
+
+**5. Vérifier comme un poste neuf**, sans cache ni données :
+
+```bash
+rm -rf .dvc/cache data/raw/crop_recommendation.csv
+uv run dvc pull                    # → 1 file fetched
+uv run dvc status                  # → Data and pipelines are up to date.
+```
+
+Sous PowerShell : `Remove-Item -Recurse -Force .dvc/cache, data/raw/crop_recommendation.csv`. Un collègue ferait de même après avoir cloné le dépôt, avec sa propre clé.
+
+**6. Sauvegarder les données.** Depuis le poste :
+
+```bash
+scp deploy/sauvegarder.sh deploy/crop-sauvegarde.service <serveur>:/opt/apps/crop/
+```
+
+Sur le serveur (l'alias `garage` de la manipulation 2 est à redéfinir dans un nouveau terminal) :
+
+```bash
+cd /opt/apps/crop
+chmod 755 sauvegarder.sh
+sudo cp crop-sauvegarde.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo install -m 600 /dev/null stockage.env
+garage key info crop-sauvegarde --show-secret \
+    | awk '/Key ID/ {print "RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID=" $3}
+           /Secret key/ {print "RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY=" $3}' \
+    | sudo tee stockage.env > /dev/null
+sudo systemctl start crop-sauvegarde
+sudo journalctl -u crop-sauvegarde -n 5 --no-pager -o cat   # → … Données /var/backups/crop/donnees : 1 objet(s), 168K.
+sudo find /var/backups/crop/donnees -type f      # → …/dvc/files/md5/5e/743dd4cf49f84d23a904cd51c9b5b8
+```
+
+- `awk` extrait l'identifiant et le secret de la sortie de `garage key info`, et les écrit sous les noms qu'attend rclone. Le secret ne s'affiche pas à l'écran.
+- `sudo install -m 600` puis `sudo tee` : `stockage.env` appartient à root, lisible par lui seul. Ni l'utilisateur `deploiement`, ni la CI ne peuvent le lire.
+- La copie hors du serveur de l'étape 15 (manipulation 9) archive tout `/var/backups/crop` : elle contient désormais aussi les données.
+
+**7. Restaurer après la perte de Garage** (sur le serveur). On simule la pire panne : Garage et ses volumes supprimés.
+
+```bash
+cd /opt/apps/garage
+docker compose down -v             # SIMULATION : supprime Garage et toutes ses données
+docker compose up -d --wait
+```
+
+Puis refaire la manipulation 3 : nouvelle disposition, bucket vide, **nouvelles clés**. Remettre ensuite les données à partir de la sauvegarde, avec la clé `crop-poste`, la seule qui peut écrire :
+
+```bash
+install -m 600 /dev/null ~/restauration.env
+garage key info crop-poste --show-secret \
+    | awk '/Key ID/ {print "RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID=" $3}
+           /Secret key/ {print "RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY=" $3}' > ~/restauration.env
+docker run --rm --network stockage --env-file ~/restauration.env \
+    -e RCLONE_CONFIG=/dev/null -e RCLONE_CONFIG_GARAGE_TYPE=s3 -e RCLONE_CONFIG_GARAGE_PROVIDER=Other \
+    -e RCLONE_CONFIG_GARAGE_ENDPOINT=http://garage:3900 -e RCLONE_CONFIG_GARAGE_REGION=garage \
+    -v /var/backups/crop/donnees:/donnees:ro rclone/rclone:1.76.1 copy /donnees garage:crop-donnees
+rm ~/restauration.env
+garage bucket info crop-donnees    # → Objects: 1
+```
+
+Les clés ont changé : refaire, sur le poste, les deux `dvc remote modify --local` de la manipulation 4, puis la manipulation 5. Sur le serveur, refaire `stockage.env` (manipulation 6).
+
+Autre voie, sans la sauvegarde : un `uv run dvc push` depuis un poste dont le cache est complet remplit le bucket.
+
+### À observer
+
+Le nom de l'objet dans le bucket, l'empreinte de l'étiquette `.dvc` et le tag `data_md5` des runs de MLflow (étape 5) sont **la même valeur**, `5e743dd4…`. À partir du champion, on retrouve donc directement, dans S3, les données qui l'ont entraîné, sans Git ni DVC. C'est ce que fera la surveillance en production, à l'étape suivante.
+
+### Exploitation
+
+| Besoin | Où | Commande |
+| --- | --- | --- |
+| État de Garage | serveur | `garage status` ; `garage bucket info crop-donnees` (taille, nombre d'objets, clés) |
+| Une clé pour un nouveau poste ou un collègue | serveur | `garage key create <nom>`, puis `garage bucket allow --read --write crop-donnees --key <nom>` |
+| Révoquer une clé | serveur | `garage key delete --yes <nom>` |
+| Clés existantes | serveur | `garage key list` |
+| Sauvegarder maintenant | serveur | `sudo systemctl start crop-sauvegarde` |
+
+**Changer de fournisseur S3** (OVH, Scaleway, AWS). Créez chez le fournisseur un bucket et une clé, puis sur le poste :
+
+```bash
+uv run dvc remote modify stockage url s3://<bucket>/dvc
+uv run dvc remote modify stockage endpointurl https://s3.<région>.io.cloud.ovh.net   # adresse donnée par le fournisseur
+uv run dvc remote modify stockage region <région>
+uv run dvc remote modify --local stockage access_key_id <identifiant>
+uv run dvc remote modify --local stockage secret_access_key <secret>
+uv run dvc push                    # le cache du poste vers le nouveau stockage
+```
+
+Le reste ne change pas : DVC range les objets de la même façon chez tous les fournisseurs. Pour copier directement tout un bucket d'un fournisseur à l'autre, sans passer par le poste : `rclone copy`, avec deux stockages déclarés.
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `s3 is supported, but requires 'dvc-s3' to be installed` | `uv sync` oublié | `uv sync` |
+| `Could not connect to the endpoint URL: "http://127.0.0.1:3900/…"` | tunnel fermé | relancer `ssh -N -L 3900:127.0.0.1:3900 <serveur>` |
+| `Unable to locate credentials` | identifiants absents de `.dvc/config.local` | manipulation 4 |
+| `Forbidden: … (403)` | identifiant ou secret faux, clé supprimée, Garage réinitialisé | `garage key list` ; refaire les deux `dvc remote modify --local` |
+| `Bad Request: … (400)` | région autre que `garage` (par exemple dans `.dvc/config.local`) | `uv run dvc config --list --show-origin \| grep region` |
+| `dvc push` : `Some of the cache files do not exist` | les données ne sont pas dans le cache du poste | `uv run dvc pull -r local_storage`, puis `uv run dvc push` |
+| `garage bucket create` : `Layout not ready` | disposition non appliquée | `garage layout assign …` puis `garage layout apply --version 1` |
+| `Données NON sauvegardées : … stockage.env absent` | manipulation 6 non faite | manipulation 6 |
+| `bind: address already in use` à l'ouverture du tunnel | un autre tunnel occupe déjà le port 3900 du poste | fermer l'autre tunnel (`Ctrl+C` dans son terminal) |
+
+### Questions de compréhension
+
+<details>
+<summary>1. Pourquoi les identifiants sont-ils dans <code>.dvc/config.local</code>, et pas dans <code>.dvc/config</code> ?</summary>
+
+`.dvc/config` est versionné, et le dépôt est public : un secret qui y entre est publié, et reste dans l'historique Git même après suppression. De plus, chacun a sa propre clé, et on en révoque une sans toucher aux autres. `.dvc/config` dit **où** sont les données, pour tout le monde ; `.dvc/config.local` dit **qui** y accède, sur ce poste.
+</details>
+
+<details>
+<summary>2. Pourquoi une clé en lecture seule pour la sauvegarde ?</summary>
+
+`stockage.env` est un fichier de plus sur le serveur, lu chaque nuit par un script. S'il fuit, ou si le script se trompe, une clé en lecture seule ne peut ni modifier ni effacer les données. Chaque clé n'a que les droits de son usage.
+</details>
+
+<details>
+<summary>3. Pourquoi <code>rclone copy</code> plutôt que <code>rclone sync</code> ?</summary>
+
+`sync` rend la copie identique au bucket, suppressions comprises : un objet effacé par erreur disparaîtrait aussi de la sauvegarde la nuit suivante. `copy` ne supprime rien. Comme DVC ne modifie jamais un objet, la copie ne fait que s'enrichir.
+</details>
+
+<details>
+<summary>4. Garage est sur le même serveur que l'application. De quoi protège-t-il, de quoi ne protège-t-il pas ?</summary>
+
+Il protège de la perte du poste, et il partage les données avec les collègues et avec le serveur. Il ne protège pas de la perte du serveur : l'application, Garage et la sauvegarde disparaîtraient ensemble. D'où la copie hors du serveur (étape 15, manipulation 9). On peut aussi utiliser le S3 d'un fournisseur, situé ailleurs : seul le point d'accès change.
+</details>
+
+<details>
+<summary>5. Les requêtes S3 sont signées par une clé. Pourquoi ne pas publier Garage sur Internet, comme l'API ?</summary>
+
+On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont les postes ne passent pas par SSH. Mais chaque service publié est une porte de plus à surveiller et à mettre à jour. Pour un poste qui a déjà un accès SSH au serveur, le tunnel suffit, et Garage reste invisible d'Internet.
+</details>
+
+---
+
 ## Glossaire
 
 | Terme | Définition |
@@ -3441,9 +3801,11 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | API | interface qui permet à un programme d'en appeler un autre |
 | Artefact | fichier joint à un run MLflow : modèle, figure, rapport, configuration |
 | Cache DVC | dossier local où DVC range les données, par empreinte |
+| Bucket | conteneur d'objets d'un stockage S3, avec ses droits d'accès (`crop-donnees`) |
 | Candidat | dernier modèle entraîné, en attente de comparaison au champion |
 | CI | intégration continue : vérification automatique de chaque modification |
 | CD | déploiement continu : livraison automatique d'une modification vérifiée |
+| Clé d'accès (S3) | identifiant (`GK…`) et secret qui signent les requêtes ; une par usage, avec ses droits |
 | Clé à commande forcée | clé SSH qui ne peut lancer qu'un programme, fixé dans `authorized_keys` (`command="…"`) |
 | Commit | état enregistré du projet dans Git |
 | Concept drift | changement de la relation entre les entrées et la bonne réponse |
@@ -3464,6 +3826,7 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | Fixture | fonction pytest qui prépare ce dont un test a besoin |
 | `GITHUB_TOKEN` | jeton temporaire fourni par GitHub à chaque exécution de la CI |
 | Graine aléatoire | valeur qui rend le hasard reproductible |
+| Garage | logiciel libre de stockage objet compatible S3, pour petits serveurs |
 | Hyperparamètre | réglage d'un modèle choisi avant l'entraînement |
 | Image Docker | environnement logiciel figé, décrit par un `Dockerfile` |
 | Jeu de test | données mises de côté, utilisées une seule fois à la fin |
@@ -3476,6 +3839,7 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | Paramètre (MLflow) | réglage d'entrée enregistré dans un run |
 | p-value | probabilité d'un écart au moins aussi grand si rien n'a changé ; petite p-value : dérive |
 | Pli (*fold*) | une des parts du jeu d'entraînement en validation croisée |
+| Point d'accès (*endpoint*) | adresse d'un service S3 : `http://127.0.0.1:3900` à travers le tunnel |
 | Port lié à `127.0.0.1` | port publié par Docker sur la machine seulement, injoignable depuis Internet |
 | Promotion | désignation d'un nouveau champion |
 | Référence (surveillance) | données auxquelles on compare les requêtes reçues : le jeu d'entraînement |
@@ -3485,13 +3849,15 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | Réseau interne (Docker) | réseau sans accès à Internet ni port publiable (`internal: true`) |
 | Restauration | remise en place des données à partir d'une sauvegarde |
 | Retour arrière (*rollback*) | remise en service de la version précédente quand la nouvelle échoue |
+| rclone | outil qui copie des fichiers entre dossiers et stockages S3 de tous fournisseurs |
 | Reverse proxy | serveur web placé devant une application : HTTPS, puis transmission des requêtes (Nginx) |
 | Run | exécution enregistrée dans MLflow |
-| Sauvegarde | copie datée des données (base de MLflow, artefacts, journal), relue avant d'être gardée |
+| Sauvegarde | copie des données (base de MLflow, artefacts, journal, bucket des données), relue avant d'être gardée |
 | Schéma | description des données attendues |
 | Secret (GitHub Actions) | réglage chiffré du dépôt, lisible par les workflows seulement, masqué dans les journaux |
 | Signature | description des entrées et sorties d'un modèle |
-| Stockage distant (*remote*) | endroit où DVC envoie les données |
+| Stockage distant (*remote*) | endroit où DVC envoie les données : un dossier (étape 2), puis un bucket S3 (étape 16) |
+| Stockage objet (S3) | stockage d'objets entiers sous un nom, dans des buckets, par une API HTTP devenue standard |
 | Stratification | découpage qui conserve la proportion de chaque classe |
 | Tag (MLflow) | information libre attachée à un run |
 | Test automatisé | fonction qui exécute du code et vérifie le résultat |
@@ -3533,6 +3899,8 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | `uv run dvc add <fichier>` | versionner un fichier de données |
 | `uv run dvc push` / `pull` | envoyer / récupérer les données |
 | `uv run dvc checkout --force` | restaurer les données décrites par l'étiquette |
+| `uv run dvc status -c` | comparer le cache du poste au stockage distant (étape 16) |
+| `uv run dvc remote modify --local stockage <réglage> <valeur>` | réglage propre au poste, hors de Git : identifiants S3 (étape 16) |
 
 ### Projet
 
@@ -3564,7 +3932,9 @@ Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de l
 | `ssh -N -L 5002:127.0.0.1:5001 <serveur>` | tunnel vers le MLflow du serveur (étape 14) |
 | `docker compose config --quiet` | vérifier le fichier Compose et ses variables (étape 14) |
 | `sudo systemctl start crop-sauvegarde` | sauvegarder maintenant (étape 15) |
-| `journalctl -u crop-sauvegarde -n 20` | résultats des sauvegardes (étape 15) |
+| `sudo journalctl -u crop-sauvegarde -n 20` | résultats des sauvegardes (étape 15) |
 | `SSH_ORIGINAL_COMMAND="deployer sha-<commit>" ./deployer.sh` | déployer une version à la main, sur le serveur (étape 15) |
+| `ssh -N -L 3900:127.0.0.1:3900 <serveur>` | tunnel vers le stockage S3 du serveur (étape 16) |
+| `docker exec -e RUST_LOG=warn garage /garage status` | état de Garage, sur le serveur (étape 16) |
 | `docker compose down` | arrêter ; les données sont conservées |
 | `docker compose down -v` | arrêter et supprimer les données |

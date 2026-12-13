@@ -20,6 +20,8 @@ uv run dvc pull             # à partir de l'étape 2 : restaure les données g�
 
 La première fois qu'on atteint l'étape 2, le stockage DVC n'existe pas encore : suivre la section « Première mise en place » avant `dvc pull`.
 
+À partir de l'étape 16, `dvc pull` et `dvc push` utilisent le stockage S3 du serveur : tunnel SSH ouvert et identifiants dans `.dvc/config.local` (manuel, étape 16). Sans serveur, le stockage local reste utilisable : `uv run dvc pull -r local_storage`.
+
 Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape à l'autre.
 
 | Étiquette | Étape | Apport | Vidéo |
@@ -40,6 +42,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-13` | Image publiée et dépendances à jour | la CI publie l'image de l'API sur `ghcr.io` ; Dependabot propose les mises à jour | |
 | `etape-14` | Déploiement sur un serveur | `deploy/` : les images publiées sur un VPS, Nginx en HTTPS, MLflow joint par tunnel SSH | |
 | `etape-15` | Déploiement continu et sauvegardes | chaque push sur `main` déployé par la CI, retour arrière automatique ; sauvegarde quotidienne de MLflow et restauration | |
+| `etape-16` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
 
 ## Contenu
 
@@ -61,7 +64,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/drift.py` | Commande `drift` : compare le journal aux données d'entraînement (Evidently) |
 | `data/raw/crop_recommendation.csv.dvc` | Étiquette DVC des données : empreinte md5 et taille |
 | `data/raw/crop_recommendation.csv` | Données (2 200 parcelles), gérées par DVC et ignorées par Git |
-| `.dvc/config` | Configuration de DVC, dont l'adresse du stockage |
+| `.dvc/config` | Configuration de DVC : stockage S3 par défaut (`stockage`) ; identifiants dans `.dvc/config.local`, ignoré par Git |
 | `notebooks/01_demarche_modelisation.ipynb` | Démarche de modélisation, essais enregistrés dans MLflow |
 | `tests/` | Tests automatisés (pytest) |
 | `videos/` | Scripts qui fabriquent les vidéos du cours (voir `videos/README.md`) |
@@ -70,7 +73,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `.github/dependabot.yml` | Mises à jour automatiques des dépendances, proposées en pull requests |
 | `compose.yaml` | Services Docker : PostgreSQL, serveur MLflow, API |
 | `compose.ghcr.yaml` | Variante : l'API vient de l'image publiée au lieu d'être construite |
-| `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`), `deployer.sh` (lancé par la CI, retour arrière automatique), `sauvegarder.sh` et son minuteur systemd |
+| `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`), `deployer.sh` (lancé par la CI, retour arrière automatique), `sauvegarder.sh` et son minuteur systemd ; `garage/` : stockage objet S3 (Garage), une application à part |
 | `Dockerfile.mlflow`, `Dockerfile.api` | Images du serveur MLflow et de l'API |
 | `.dockerignore` | Fichiers exclus des images (secrets, données, environnement) |
 | `.env.example` | Modèle du fichier des secrets `.env` (ignoré par Git) |
@@ -371,3 +374,4 @@ Après un push sur `main`, le job `deploy` se connecte au serveur par SSH et y l
 | `FileNotFoundError: 'config/config.yaml'` | Le notebook ne tourne pas depuis la racine du projet | Redémarrer le noyau et relancer toutes les cellules |
 | `FileNotFoundError: … crop_recommendation.csv` après `git checkout etape-2` | Données retirées de Git, stockage DVC absent | Section « Première mise en place » |
 | `Some of the cache files do not exist` lors de `dvc pull` | Stockage DVC absent sur ce poste | Section « Première mise en place » |
+| `Could not connect to the endpoint URL` ou `Unable to locate credentials` lors de `dvc pull` (étape 16 et après) | Tunnel vers le serveur fermé, ou identifiants S3 absents | Manuel, étape 16, manipulation 4 ; ou `uv run dvc pull -r local_storage` |

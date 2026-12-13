@@ -1,0 +1,53 @@
+# Stockage objet compatible S3 (étape 16) : Garage, à copier sur le serveur dans /opt/apps/garage,
+# avec garage.toml et .env.example (voir le manuel, étape 16).
+#
+# Une application à part, et non un service de plus dans la pile crop : d'autres applications du serveur
+# peuvent l'utiliser, et ses données ne dépendent pas des déploiements de l'API.
+#
+# Deux accès, jamais Internet :
+#   le poste, par un tunnel SSH vers 127.0.0.1:3900 (DVC : dvc push, dvc pull) ;
+#   les conteneurs du serveur, par le réseau Docker « stockage », sous le nom garage:3900.
+
+name: garage
+
+services:
+    garage:
+        image: dxflrs/garage:v2.6.0 # version épinglée : un stockage de données ne change pas de version par surprise
+        container_name: garage
+        hostname: garage # nom affiché par garage status, au lieu d'un identifiant de conteneur
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        logging:
+            driver: json-file
+            options:
+                max-size: 10m
+                max-file: "3"
+        environment:
+            GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?GARAGE_RPC_SECRET absent de .env}
+        volumes:
+            - ./garage.toml:/etc/garage.toml:ro
+            - garage_meta:/var/lib/garage/meta
+            - garage_data:/var/lib/garage/data
+        # 127.0.0.1 : sur le serveur seulement. Depuis le poste : ssh -N -L 3900:127.0.0.1:3900 <serveur>
+        ports:
+            - "127.0.0.1:3900:3900"
+        networks:
+            - stockage
+        mem_limit: 256m
+        # L'image ne contient que le programme garage (ni shell, ni curl) : il se contrôle lui-même.
+        healthcheck:
+            test: ["CMD", "/garage", "status"]
+            interval: 10s
+            start_period: 5s
+            retries: 5
+
+networks:
+    stockage:
+        name: stockage # nom fixe, sans le préfixe du projet : les autres applications s'y joignent par ce nom
+
+volumes:
+    garage_meta:
+    garage_data:
