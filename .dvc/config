@@ -1,4 +1,8 @@
 [core]
-    remote = local_storage
+    remote = stockage
 ['remote "local_storage"']
     url = ../../crop_recommendation_cours_storage
+['remote "stockage"']
+    url = s3://crop-donnees/dvc
+    endpointurl = http://127.0.0.1:3900
+    region = garage

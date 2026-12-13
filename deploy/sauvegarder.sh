@@ -10,8 +10,11 @@
 # que décrits par la base. Chaque fichier est relu avant d'être conservé.
 # Conservation : 14 jours, plus la sauvegarde du 1er de chaque mois pendant un an.
 #
+# Puis les données de DVC (étape 14) : le bucket crop-donnees de Garage, copié dans /var/backups/crop/donnees/.
+# Il faut la clé en lecture seule crop-sauvegarde, dans stockage.env, à côté de ce script.
+#
 # Lancer à la main :   sudo systemctl start crop-sauvegarde
-# Voir les résultats : journalctl -u crop-sauvegarde
+# Voir les résultats : sudo journalctl -u crop-sauvegarde
 # =============================================================================
 set -euo pipefail
 
@@ -45,3 +48,25 @@ echo "Sauvegarde $final : $(du -sh "$final" | cut -f1), $versions version(s) du 
 # Rotation : les JOURS derniers jours, et la sauvegarde du 1er du mois pendant MOIS_JOURS jours
 find "$DOSSIER" -maxdepth 1 -type d -name 'crop_*' -mtime +"$JOURS" ! -name 'crop_*-01' -print -exec rm -rf {} + | sed 's/^/Supprimée : /'
 find "$DOSSIER" -maxdepth 1 -type d -name 'crop_*-01' -mtime +"$MOIS_JOURS" -print -exec rm -rf {} + | sed 's/^/Supprimée : /'
+
+# Les données de DVC (étape 14), en dernier : si elles échouent, la sauvegarde de MLflow est déjà en place.
+# Un seul dossier, complété chaque nuit, et non une copie par jour : DVC range chaque version des données
+# sous son empreinte et ne modifie jamais un objet. rclone copy ajoute les nouveaux objets et ne supprime
+# rien : un objet effacé par erreur dans le bucket reste dans la copie.
+cles="$(dirname "$(readlink -f "$0")")/stockage.env"
+if [ ! -f "$cles" ]; then
+    echo "Données NON sauvegardées : $cles absent (clé crop-sauvegarde, voir le manuel, étape 14)." >&2
+    exit 1
+fi
+install -d -m 700 "$DOSSIER/donnees"
+rclone() { # rclone dans un conteneur, sur le réseau de Garage ; configuré par ses variables RCLONE_CONFIG_GARAGE_*,
+           # sans fichier de configuration (/dev/null) ; les clés viennent de stockage.env
+    docker run --rm --network stockage --env-file "$cles" \
+        --cap-drop ALL --security-opt no-new-privileges \
+        -e RCLONE_CONFIG=/dev/null -e RCLONE_CONFIG_GARAGE_TYPE=s3 -e RCLONE_CONFIG_GARAGE_PROVIDER=Other \
+        -e RCLONE_CONFIG_GARAGE_ENDPOINT=http://garage:3900 -e RCLONE_CONFIG_GARAGE_REGION=garage \
+        -v "$DOSSIER/donnees:/donnees" rclone/rclone:1.76.1 "$@"
+}
+rclone copy garage:crop-donnees /donnees
+rclone check --one-way --log-level ERROR garage:crop-donnees /donnees # chaque objet du bucket est dans la copie, identique
+echo "Données $DOSSIER/donnees : $(find "$DOSSIER/donnees" -type f | wc -l) objet(s), $(du -sh "$DOSSIER/donnees" | cut -f1)."

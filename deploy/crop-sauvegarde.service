@@ -1,7 +1,7 @@
 # /etc/systemd/system/crop-sauvegarde.service : lance sauvegarder.sh (étape 13).
 # Démarré chaque nuit par crop-sauvegarde.timer ; à la main : sudo systemctl start crop-sauvegarde
 [Unit]
-Description=Sauvegarde de MLflow (crop)
+Description=Sauvegarde de MLflow et des données (crop)
 Requires=docker.service
 After=docker.service
 
