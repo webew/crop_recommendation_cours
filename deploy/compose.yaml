@@ -24,7 +24,12 @@ services:
         <<: *durcissement
         image: postgres:18
         container_name: crop-postgres
-        env_file: .env
+        # Seulement ces trois variables, pas tout .env (env_file) : sinon, changer IMAGE_TAG pour déployer
+        # une nouvelle version modifierait aussi la configuration de postgres, que Compose recréerait.
+        environment:
+            POSTGRES_USER: ${POSTGRES_USER}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+            POSTGRES_DB: ${POSTGRES_DB}
         volumes:
             - postgres_data:/var/lib/postgresql
         networks:

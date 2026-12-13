@@ -1,0 +1,14 @@
+# /etc/systemd/system/crop-sauvegarde.timer : la sauvegarde chaque nuit (étape 15).
+# Prochaines exécutions : systemctl list-timers crop-sauvegarde
+[Unit]
+Description=Sauvegarde quotidienne de MLflow et du journal des requêtes (crop)
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+# si le serveur était éteint à l'heure prévue, la sauvegarde est faite au démarrage
+Persistent=true
+# quelques minutes de décalage aléatoire, pour ne pas démarrer en même temps que d'autres tâches
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

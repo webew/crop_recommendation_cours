@@ -30,6 +30,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 12 : surveillance de la dérive](#étape-12--surveillance-de-la-dérive)
    - [Étape 13 : image publiée et dépendances à jour](#étape-13--image-publiée-et-dépendances-à-jour)
    - [Étape 14 : déploiement sur un serveur](#étape-14--déploiement-sur-un-serveur)
+   - [Étape 15 : déploiement continu et sauvegardes](#étape-15--déploiement-continu-et-sauvegardes)
 8. [Glossaire](#glossaire)
 9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -39,7 +40,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-14`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-15`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -122,7 +123,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14). Le déploiement continu et le réentraînement automatique sont en cours de rédaction.
+Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15). La surveillance en production et le réentraînement automatique sont en cours de rédaction.
 
 ### Le cycle de vie d'un modèle
 
@@ -2885,15 +2886,17 @@ server {
 **1. Copier les fichiers** (depuis le poste, à la racine du dépôt) :
 
 ```bash
-ssh <serveur> mkdir -p crop
-scp deploy/compose.yaml deploy/.env.example deploy/nginx-crop.conf <serveur>:crop/
+ssh -t <serveur> 'sudo install -d -o "$USER" -g "$USER" /opt/apps/crop'
+scp deploy/compose.yaml deploy/.env.example deploy/nginx-crop.conf <serveur>:/opt/apps/crop/
 ```
+
+`/opt/apps/crop` : le dossier de l'application, créé par `sudo` mais confié à votre utilisateur (`-o`, `-g`). Il est hors de votre dossier personnel : à l'étape 15, un utilisateur réservé au déploiement y aura accès sans voir vos fichiers. `-t` permet à `sudo` de demander le mot de passe.
 
 **2. Créer le fichier des secrets et démarrer** (sur le serveur) :
 
 ```bash
 ssh <serveur>
-cd ~/crop
+cd /opt/apps/crop
 install -m 600 /dev/null .env      # fichier vide, lisible par son propriétaire seulement
 sed "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 32)/" .env.example > .env
 ls -l .env                         # attendu : -rw-------
@@ -2957,12 +2960,12 @@ curl -m 5 http://<adresse IP du serveur>:5001/          # attendu : échec
 
 ### Exploitation
 
-Sur le serveur, dans `~/crop` :
+Sur le serveur, dans `/opt/apps/crop` :
 
 | Besoin | Commande |
 | --- | --- |
 | Nouveau champion promu | `docker compose restart api` (le modèle est chargé au démarrage) |
-| Nouvelle version des images | changer `IMAGE_TAG` dans `.env`, puis `docker compose up -d` |
+| Nouvelle version des images | changer `IMAGE_TAG` dans `.env`, puis `docker compose up -d` (automatique à l'étape 15) |
 | Revenir à la version précédente | remettre l'ancienne valeur de `IMAGE_TAG`, puis `docker compose up -d` |
 | État des services | `docker compose ps` |
 | Journal d'un service | `docker compose logs --tail 50 api` |
@@ -2973,7 +2976,7 @@ Ne jamais lancer `docker compose down -v` sur le serveur : `-v` supprime les vol
 Surveiller la dérive des **vraies** requêtes : copier le journal du serveur sur le poste, puis lancer `drift` comme à l'étape 12.
 
 ```bash
-ssh <serveur> 'cd crop && docker compose exec -T api cat logs/requests.jsonl' > logs/requests.jsonl
+ssh <serveur> 'cd /opt/apps/crop && docker compose exec -T api cat logs/requests.jsonl' > logs/requests.jsonl
 uv run drift
 ```
 
@@ -3014,7 +3017,416 @@ L'interface de MLflow n'a pas d'authentification : n'importe qui pourrait lire l
 <details>
 <summary>4. Pourquoi entraîner sur le poste plutôt que sur le serveur ?</summary>
 
-L'entraînement demande les données (DVC), le code et ses dépendances, et du calcul ponctuel ; le serveur, lui, doit rester disponible pour répondre aux requêtes. Grâce au tunnel, le modèle entraîné sur le poste arrive quand même dans le registre du serveur, avec ses tags de traçabilité. L'étape suivante automatisera ce cycle.
+L'entraînement demande les données (DVC), le code et ses dépendances, et du calcul ponctuel ; le serveur, lui, doit rester disponible pour répondre aux requêtes. Grâce au tunnel, le modèle entraîné sur le poste arrive quand même dans le registre du serveur, avec ses tags de traçabilité. Une étape ultérieure automatisera ce cycle.
+</details>
+
+---
+
+## Étape 15 : déploiement continu et sauvegardes
+
+### Pourquoi cette étape
+
+À l'étape 14, mettre une nouvelle version en production demande une intervention sur le serveur : changer `IMAGE_TAG`, relancer Compose, vérifier. Une étape manuelle s'oublie, se fait à moitié, et personne ne sait plus quelle version tourne.
+
+Cette étape automatise la fin de la chaîne : chaque push sur `main` dont les tests passent est **déployé** sur le serveur, et un déploiement raté **revient seul** à la version précédente.
+
+Elle protège aussi ce que le serveur est seul à détenir : le registre de MLflow (runs, champion) et les modèles. Ils n'existent nulle part ailleurs : une fausse manipulation ou un disque perdu, et tout est à refaire. Une **sauvegarde quotidienne** les met à l'abri, et on vérifie qu'elle se **restaure**.
+
+```text
+push sur main ─► tests ─► images (API, MLflow) ─► deploy ─── SSH ───► deployer.sh (serveur)
+                                                     │                  télécharge les images
+                                                     │                  change IMAGE_TAG, relance
+                                                     │                  API en service ? sinon, retour arrière
+                                                     └─► vérifie https://<domaine>/health
+
+chaque nuit, 03:15 ─► sauvegarder.sh ─► /var/backups/crop/crop_AAAA-MM-JJ/
+```
+
+### Notions
+
+**Déploiement continu (CD).** Toute modification qui passe la CI est mise en production automatiquement, sans intervention. C'est le « CD » de la chaîne complète : la CI vérifie, le CD livre.
+
+**Clé à commande forcée.** Une ligne de `authorized_keys` peut commencer par des options : `command="…"` fait exécuter **ce programme-là**, quoi que demande le client SSH, et `restrict` interdit tout le reste (terminal, redirection de ports). La commande demandée par le client arrive dans la variable `SSH_ORIGINAL_COMMAND`, que le programme vérifie. Une clé volée ne permet alors que de déployer une version publiée.
+
+**Secret et variable (GitHub Actions).** Deux réglages du dépôt, lus par les workflows. Un **secret** est chiffré et illisible, même pour les collaborateurs ; GitHub le masque dans les journaux. Une **variable** est lisible. La clé privée est un secret ; l'adresse du serveur et son empreinte sont des variables, car elles ne donnent aucun droit.
+
+**Empreinte du serveur.** Clé publique propre à chaque serveur SSH. Le client la compare à celle de son fichier `known_hosts` : si elles diffèrent, un autre serveur se fait peut-être passer pour le vôtre, et la connexion est refusée. Sur votre poste, `ssh` vous l'a demandée à la première connexion ; pour GitHub, on la fournit à l'avance.
+
+**Retour arrière (*rollback*).** Remise en service de la version précédente quand la nouvelle échoue. Possible parce que chaque version a son étiquette (`sha-<commit>`) et que ses images restent sur le serveur.
+
+**Sauvegarde cohérente.** La base de MLflow désigne des fichiers (les artefacts), et les fichiers n'ont de sens que décrits par la base : les deux se sauvegardent ensemble, sinon la restauration donne un registre qui pointe vers des modèles absents.
+
+**Minuteur systemd (*timer*).** Lance un service à heure fixe, comme `cron`, avec un journal (`journalctl`) et un rattrapage : si le serveur était éteint à l'heure prévue, la tâche est faite au démarrage (`Persistent=true`).
+
+### Prérequis
+
+- L'étape 14 faite : l'application tourne dans `/opt/apps/crop`, publiée par Nginx en HTTPS.
+- **Votre propre dépôt GitHub** : un *Fork* du dépôt du cours, avec les workflows activés (onglet *Actions* du fork). Le déploiement part de **votre** `main` et installe **vos** images.
+- Sur le poste, la commande `gh` (GitHub CLI) connectée à votre compte (`gh auth login`), ou à défaut l'interface web de GitHub.
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-15
+```
+
+Rien à installer sur le poste : ni `uv sync`, ni reconstruction d'image.
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `.github/workflows/ci.yml` | nouveau job `deploy`, après `image` : déploie sur le serveur, puis vérifie l'API |
+| `deploy/deployer.sh` | nouveau : la seule commande que GitHub peut lancer sur le serveur |
+| `deploy/sauvegarder.sh` | nouveau : sauvegarde de la base, des artefacts et du journal des requêtes |
+| `deploy/crop-sauvegarde.service`, `deploy/crop-sauvegarde.timer` | nouveaux : la sauvegarde chaque nuit, par systemd |
+| `deploy/compose.yaml` | `postgres` reçoit ses trois variables par `environment`, et non plus tout `.env` par `env_file` |
+
+Pourquoi ce dernier changement : avec `env_file: .env`, `IMAGE_TAG` faisait partie de la configuration de `postgres`. Chaque déploiement, qui change `IMAGE_TAG`, aurait recréé la base sans raison.
+
+### Lecture du code : le job `deploy`
+
+```yaml
+deploy:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_HOTE != ''
+    permissions: {}
+    concurrency:
+        group: deploiement
+        cancel-in-progress: false
+    environment:
+        name: production
+        url: ${{ vars.SITE_URL }}
+```
+
+| Ligne | Rôle |
+| --- | --- |
+| `needs: image` | ne démarre qu'une fois les deux images publiées, donc les tests réussis |
+| `if:` | seulement pour un push sur `main` (pas pour une pull request ni une étiquette), et seulement si le dépôt a un serveur configuré : dans un fork sans serveur, le job est ignoré au lieu d'échouer |
+| `permissions: {}` | le job n'a aucun droit sur le dépôt : il n'en a pas besoin |
+| `concurrency` | deux pushes rapprochés : le second déploiement attend la fin du premier |
+| `environment` | la page du dépôt affiche le dernier déploiement et son adresse (*Deployments*) |
+
+Les étapes :
+
+```yaml
+- name: Clé SSH et empreinte du serveur
+  env:
+      CLE: ${{ secrets.VPS_CLE_SSH }}
+      EMPREINTE: ${{ vars.VPS_EMPREINTE }}
+  run: |
+      install -d -m 700 ~/.ssh
+      printf '%s\n' "$CLE" > ~/.ssh/id_ed25519
+      chmod 600 ~/.ssh/id_ed25519
+      printf '%s\n' "$EMPREINTE" > ~/.ssh/known_hosts
+- name: Déployer sur le serveur
+  env:
+      HOTE: ${{ vars.VPS_HOTE }}
+  run: ssh -o StrictHostKeyChecking=yes "deploiement@$HOTE" "deployer sha-${GITHUB_SHA::7}"
+```
+
+- La machine de GitHub est neuve à chaque exécution : on y dépose la clé et l'empreinte du serveur.
+- `StrictHostKeyChecking=yes` : sans empreinte connue, ou avec une autre empreinte, la connexion est refusée.
+- `${GITHUB_SHA::7}` : les 7 premiers caractères du commit, soit l'étiquette `sha-…` que le job `image` vient de publier.
+- Les valeurs passent par `env:`, jamais directement dans `run:` : une valeur insérée dans un script pourrait le modifier.
+
+La dernière étape interroge `https://<domaine>/health` depuis Internet, comme le ferait un utilisateur.
+
+### Lecture du code : `deploy/deployer.sh`
+
+**1. N'accepter qu'une seule commande.**
+
+```bash
+read -r action tag reste <<< "${SSH_ORIGINAL_COMMAND:-}" || true
+if [[ "${action:-}" != "deployer" || -n "${reste:-}" ]]; then
+    echo "Commande refusée." >&2
+    exit 1
+fi
+if [[ ! "${tag:-}" =~ ^sha-[0-9a-f]{7,40}$ ]]; then
+    echo "Version invalide." >&2
+    exit 1
+fi
+```
+
+Le client a demandé `deployer sha-1a2b3c4` : le script le découpe en mots et refuse tout le reste (`ls`, `deployer latest`, `deployer sha-1a2b3c4; rm -rf /`…). L'expression régulière n'admet que `sha-` suivi de chiffres hexadécimaux : aucun caractère qui pourrait détourner une commande.
+
+**2. Télécharger avant de changer quoi que ce soit.**
+
+```bash
+if ! IMAGE_TAG="$tag" docker compose pull --quiet; then
+    echo "Images $tag introuvables (la CI les a-t-elle publiées ?) : rien n'a changé, $ancien reste en service." >&2
+    exit 1
+fi
+```
+
+Une variable d'environnement l'emporte sur celle de `.env` : Compose télécharge la nouvelle version, sans toucher au fichier. Si les images n'existent pas, rien n'a bougé.
+
+**3. Changer de version, vérifier, revenir en arrière si besoin.**
+
+```bash
+changer_version "$tag"
+if docker compose up -d --remove-orphans && api_en_service; then
+    nettoyer_images
+    echo "Version $tag en service."
+    exit 0
+fi
+echo "La version $tag ne démarre pas : retour à la version $ancien." >&2
+docker compose logs --tail 30 api >&2 || true
+changer_version "$ancien"
+docker compose up -d --remove-orphans
+```
+
+- `changer_version` réécrit la seule ligne `IMAGE_TAG` de `.env`, qui contient aussi le mot de passe de la base.
+- `api_en_service` attend, 2 minutes au plus, que le contrôle de santé de l'API (`/health`) réponde. L'API ne démarre que si elle charge le champion : une image cassée ou incompatible avec le registre est détectée ici.
+- En cas d'échec, le journal de l'API part dans la sortie du job GitHub, puis l'ancienne version, dont les images sont encore sur le serveur, est remise en service. Le job finit en erreur (rouge) : vous êtes prévenu.
+
+**4. Faire le ménage.** Chaque version garde son étiquette, et les images d'une version pèsent près de 4 Go. `nettoyer_images` ne garde que la version en service et la précédente, et ne touche qu'aux images de cette application.
+
+### Lecture du code : `deploy/sauvegarder.sh`
+
+```bash
+docker exec crop-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$tmp/mlflow.dump"
+docker exec -i crop-postgres pg_restore --list < "$tmp/mlflow.dump" > /dev/null
+
+docker cp crop-mlflow:/mlartifacts - | gzip > "$tmp/artefacts.tar.gz"
+tar -tzf "$tmp/artefacts.tar.gz" > /dev/null
+docker cp crop-api:/app/logs - | gzip > "$tmp/journal.tar.gz"
+```
+
+| Fichier | Contenu | Commande |
+| --- | --- | --- |
+| `mlflow.dump` | la base : runs, métriques, registre, alias `champion` | `pg_dump -Fc` : format compressé de PostgreSQL, relu par `pg_restore` |
+| `artefacts.tar.gz` | les fichiers de MLflow : modèles, figures, rapports | `docker cp … -` : le dossier du conteneur sous forme d'archive |
+| `journal.tar.gz` | le journal des requêtes, pour la dérive | idem |
+
+- `pg_dump` lit une image cohérente de la base pendant que MLflow tourne : pas besoin d'arrêter le service.
+- Chaque fichier est **relu** (`pg_restore --list`, `tar -tzf`) avant d'être gardé, et la sauvegarde est construite dans un dossier temporaire : une sauvegarde ratée ne remplace jamais une bonne.
+- Le script ne lit pas `.env` : il est lancé en root, et `.env` est modifiable par l'utilisateur de déploiement. Les identifiants sont lus **dans** le conteneur.
+- Conservation : les 14 derniers jours, plus la sauvegarde du 1er de chaque mois pendant un an.
+
+Le minuteur, `deploy/crop-sauvegarde.timer` :
+
+```ini
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=true
+RandomizedDelaySec=5min
+```
+
+Il lance chaque nuit le service `crop-sauvegarde.service`, qui exécute le script avec une priorité basse (`Nice=10`, `IOSchedulingClass=idle`) pour ne pas ralentir l'API.
+
+### Manipulations
+
+**1. Créer l'utilisateur de déploiement** (sur le serveur) :
+
+```bash
+sudo useradd --create-home --shell /bin/bash deploiement
+sudo usermod -aG docker deploiement
+```
+
+Un utilisateur à part, sans mot de passe : GitHub n'utilise ni votre compte, ni `sudo`. Le groupe `docker` lui permet de lancer Compose ; ce groupe équivaut à root sur la machine, d'où la commande forcée de la manipulation 4.
+
+**2. Mettre à jour les fichiers du serveur** (depuis le poste, à la racine du dépôt) :
+
+```bash
+scp deploy/compose.yaml deploy/deployer.sh deploy/sauvegarder.sh \
+    deploy/crop-sauvegarde.service deploy/crop-sauvegarde.timer <serveur>:/opt/apps/crop/
+```
+
+**3. Pointer vers vos images et ouvrir `.env` au déploiement** (sur le serveur) :
+
+```bash
+cd /opt/apps/crop
+chmod 755 deployer.sh sauvegarder.sh
+docker compose up -d               # nouveau compose.yaml : recrée postgres une fois, sans perte (les données sont dans le volume)
+sed -i "s|^# IMAGE=.*|IMAGE=ghcr.io/<votre compte>/crop_recommendation_cours|" .env
+grep '^IMAGE' .env                 # attendu : IMAGE=ghcr.io/<votre compte>/… et IMAGE_TAG=etape-14
+sudo chgrp deploiement .env
+chmod 660 .env
+ls -l .env                         # attendu : -rw-rw---- <vous> deploiement
+```
+
+- `IMAGE` : le déploiement installera les images publiées par **votre** CI, sous l'étiquette `sha-<commit>` de vos commits. En minuscules : `ghcr.io` refuse les majuscules dans le nom du compte.
+- `docker compose up -d` **avant** le `sed` : votre CI n'a encore rien publié, et `.env` désigne maintenant des images qui n'existent pas. Ne relancez plus Compose avant le premier déploiement (manipulation 6) ; les services en cours, eux, continuent de tourner.
+- `chgrp` et `chmod 660` : `deploiement` peut modifier `.env` (`IMAGE_TAG`), sans en être propriétaire. Faites le `sed -i` **avant** : il remplace le fichier, qui perdrait son groupe.
+
+**4. Créer la clé de GitHub** (sur le poste) :
+
+```bash
+ssh-keygen -t ed25519 -N "" -C github-actions-crop -f ~/.ssh/deploiement_crop
+cat ~/.ssh/deploiement_crop.pub
+```
+
+Puis l'autoriser **pour une seule commande** (sur le serveur, en collant la clé publique à la place de `ssh-ed25519 AAAA…`) :
+
+```bash
+sudo install -d -m 700 -o deploiement -g deploiement /home/deploiement/.ssh
+echo 'restrict,command="/opt/apps/crop/deployer.sh" ssh-ed25519 AAAA… github-actions-crop' \
+    | sudo tee -a /home/deploiement/.ssh/authorized_keys
+sudo chown deploiement:deploiement /home/deploiement/.ssh/authorized_keys
+sudo chmod 600 /home/deploiement/.ssh/authorized_keys
+sudo sshd -T | grep -iE '^allow(users|groups)'   # aucune sortie : tous les utilisateurs peuvent se connecter
+```
+
+Si la dernière commande affiche une liste `allowusers`, ajoutez-y `deploiement` dans `/etc/ssh/sshd_config` (ou un fichier de `/etc/ssh/sshd_config.d/`), puis `sudo systemctl reload ssh`.
+
+Vérifier depuis le poste :
+
+```bash
+ssh -i ~/.ssh/deploiement_crop deploiement@<adresse du serveur> ls
+# → Commande refusée.
+ssh -i ~/.ssh/deploiement_crop deploiement@<adresse du serveur> deployer sha-0000000
+# → Images sha-0000000 introuvables (la CI les a-t-elle publiées ?) : rien n'a changé, etape-14 reste en service.
+```
+
+La clé est acceptée, mais seul `deployer.sh` s'exécute, et il refuse ce qui n'est pas une version publiée.
+
+**5. Configurer le dépôt GitHub** (sur le poste ; `<compte>/crop_recommendation_cours` est votre fork) :
+
+```bash
+D=<compte>/crop_recommendation_cours
+gh secret set VPS_CLE_SSH -R $D < ~/.ssh/deploiement_crop
+gh variable set VPS_HOTE -R $D --body "<adresse du serveur>"
+ssh-keyscan -t ed25519 <adresse du serveur> 2>/dev/null | gh variable set VPS_EMPREINTE -R $D
+gh variable set SITE_URL -R $D --body "https://<votre domaine>"
+rm ~/.ssh/deploiement_crop         # la clé privée ne sert qu'à GitHub, qui la garde
+```
+
+Sans `gh` : *Settings* → *Secrets and variables* → *Actions*, onglets *Secrets* et *Variables*.
+
+`ssh-keyscan` lit l'empreinte du serveur à travers le réseau. Vérifiez qu'elle est bien la sienne en comparant les deux lignes suivantes, qui doivent être identiques :
+
+```bash
+ssh-keyscan -t ed25519 <adresse du serveur> 2>/dev/null | ssh-keygen -lf -
+ssh <serveur> ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+`VPS_HOTE` et `ssh-keyscan` doivent recevoir **la même** adresse : l'empreinte enregistrée porte ce nom, et SSH ne la reconnaîtrait pas sous un autre.
+
+**6. Premier déploiement continu** (sur le poste, dans votre fork) :
+
+```bash
+git commit --allow-empty -m "Premier déploiement continu"
+git push
+```
+
+Onglet *Actions* : `tests`, puis les deux `image`, puis `deploy`. Sur le serveur :
+
+```bash
+grep IMAGE_TAG /opt/apps/crop/.env   # → IMAGE_TAG=sha-<votre commit>
+docker compose -f /opt/apps/crop/compose.yaml ps
+```
+
+Désormais, chaque push sur `main` qui passe les tests arrive en production quelques minutes plus tard.
+
+**7. Installer la sauvegarde** (sur le serveur) :
+
+```bash
+cd /opt/apps/crop
+sudo cp crop-sauvegarde.service crop-sauvegarde.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now crop-sauvegarde.timer
+sudo systemctl start crop-sauvegarde              # une première sauvegarde, tout de suite
+journalctl -u crop-sauvegarde -n 5 --no-pager      # → Sauvegarde /var/backups/crop/crop_… : 1.2M, 1 version(s)…
+systemctl list-timers crop-sauvegarde             # prochaine exécution
+sudo ls -l /var/backups/crop/
+```
+
+**8. Restaurer** (sur le serveur). Une sauvegarde qu'on n'a jamais restaurée ne prouve rien. Restaurer celle du jour remet la base et les modèles dans l'état de la sauvegarde : ce qui a été fait depuis (runs, promotions) est perdu.
+
+```bash
+cd /opt/apps/crop
+SAUV=/var/backups/crop/crop_$(date +%F)
+docker compose stop api mlflow
+sudo cat $SAUV/mlflow.dump \
+    | docker exec -i crop-postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner'
+sudo cat $SAUV/artefacts.tar.gz | gunzip | docker cp -a - crop-mlflow:/
+docker compose up -d --wait
+curl https://<votre domaine>/health                # même champion qu'avant
+```
+
+- `docker compose stop api mlflow` : plus personne n'écrit dans la base pendant la restauration. PostgreSQL, lui, doit tourner.
+- `pg_restore --clean --if-exists` : supprime puis recrée chaque table de MLflow à partir de la sauvegarde.
+- `docker cp -a - crop-mlflow:/` : l'archive contient le dossier `mlartifacts`, recopié à la racine du conteneur ; `-a` garde les propriétaires des fichiers. `docker cp` fonctionne sur un conteneur arrêté.
+
+Sur un **nouveau serveur** : étape 14 (fichiers, `.env` avec un nouveau mot de passe), puis, à la place du `docker compose up -d` :
+
+```bash
+docker compose up -d --wait postgres     # base neuve
+docker compose create mlflow api         # conteneurs créés, pas démarrés : docker cp peut y écrire
+# … les commandes pg_restore et docker cp ci-dessus, plus le journal des requêtes :
+sudo cat $SAUV/journal.tar.gz | gunzip | docker cp -a - crop-api:/app/
+docker compose up -d --wait
+```
+
+**9. Mettre une copie hors du serveur.** Une sauvegarde sur le même disque ne protège ni d'une panne du serveur, ni d'une erreur chez l'hébergeur. Depuis le poste :
+
+```bash
+ssh -t <serveur> 'sudo tar -C /var/backups -czf ~/crop_sauvegardes.tgz crop && sudo chown "$USER" ~/crop_sauvegardes.tgz'
+scp <serveur>:crop_sauvegardes.tgz .
+ssh <serveur> rm crop_sauvegardes.tgz
+```
+
+L'archive contient les modèles et l'historique de MLflow, mais aucun mot de passe : `.env` n'est pas sauvegardé, on en recrée un sur un nouveau serveur.
+
+### Exploitation
+
+| Besoin | Où | Commande ou action |
+| --- | --- | --- |
+| Mettre en production | poste | `git push` sur `main` |
+| Version en service | serveur | `grep IMAGE_TAG /opt/apps/crop/.env` ; ou la page *Deployments* du dépôt |
+| Revenir à une version précédente | GitHub | onglet *Actions*, exécution de cette version, job `deploy`, *Re-run this job* : il la réinstalle. Pas *Re-run all jobs* : `latest` désignerait de nouveau l'ancienne image |
+| Déployer une version à la main | serveur | `cd /opt/apps/crop && SSH_ORIGINAL_COMMAND="deployer sha-<commit>" ./deployer.sh` |
+| Nouveau champion promu | serveur | `docker compose restart api` ; un déploiement redémarre aussi l'API, qui recharge le champion |
+| Sauvegarder maintenant | serveur | `sudo systemctl start crop-sauvegarde` |
+| Résultats des sauvegardes | serveur | `journalctl -u crop-sauvegarde --since -7d` |
+
+Une sauvegarde ratée apparaît en rouge dans `systemctl status crop-sauvegarde` : c'est l'étape 16, la surveillance, qui préviendra sans qu'on ait à regarder.
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| le job `deploy` n'apparaît pas, ou est ignoré (*skipped*) | variable `VPS_HOTE` absente, ou push sur une autre branche que `main` | manipulation 5 ; `gh variable list -R <compte>/crop_recommendation_cours` |
+| `Host key verification failed` | `VPS_EMPREINTE` vide, ou lue sous un autre nom que `VPS_HOTE` (adresse IP d'un côté, domaine de l'autre) | refaire `ssh-keyscan` avec exactement la valeur de `VPS_HOTE` |
+| `Permission denied (publickey)` | ligne `authorized_keys` mal collée, droits trop ouverts sur `.ssh`, ou `deploiement` absent de `AllowUsers` | manipulation 4 ; sur le serveur : `sudo journalctl -u ssh -n 20` |
+| `Images sha-… introuvables` | `IMAGE` absent de `.env` (le serveur cherche les images du dépôt du cours), ou paquet privé | `grep '^IMAGE' /opt/apps/crop/.env` ; visibilité du paquet (étape 13) |
+| `.env: Permission denied` dans le job | `.env` a perdu son groupe (`sed -i` ou éditeur qui remplace le fichier) | `sudo chgrp deploiement .env && chmod 660 .env` |
+| `La version … ne démarre pas : retour à la version …` | l'API de la nouvelle version ne démarre pas ; son journal est dans la sortie du job | lire le journal, corriger, pousser ; la production n'a pas été interrompue plus de quelques secondes |
+| le job `deploy` passe, `Vérifier l'API` échoue | `SITE_URL` absente ou fausse, ou Nginx ne publie pas l'API | `curl https://<votre domaine>/health` depuis le poste |
+| `crop-sauvegarde.service: Failed` | un conteneur arrêté, ou disque plein | `journalctl -u crop-sauvegarde -n 20` ; `df -h` |
+| `pg_restore: error: … already exists` | `--clean --if-exists` oublié | relancer la commande complète de la manipulation 8 |
+
+### Questions de compréhension
+
+<details>
+<summary>1. Pourquoi une clé dédiée à commande forcée, plutôt que votre propre clé SSH dans les secrets de GitHub ?</summary>
+
+Votre clé ouvre votre compte, avec `sudo` : si elle fuyait (dépôt compromis, workflow malveillant), le serveur entier serait perdu. La clé dédiée ne peut lancer que `deployer.sh`, qui n'accepte qu'une version publiée par la CI. Au pire, un voleur redéploie une version qui existe déjà.
+</details>
+
+<details>
+<summary>2. Pourquoi <code>deployer.sh</code> télécharge-t-il les images avant de modifier <code>.env</code> ?</summary>
+
+Le téléchargement est l'étape qui échoue le plus souvent (image pas encore publiée, faute de frappe, registre indisponible). Fait en premier, son échec ne change rien : la version en service continue de tourner, et `.env` dit toujours la vérité sur ce qui tourne.
+</details>
+
+<details>
+<summary>3. Pourquoi déployer <code>sha-&lt;commit&gt;</code> plutôt que <code>latest</code> ?</summary>
+
+`latest` désigne une image différente à chaque publication : `.env` ne dirait pas quelle version tourne, et le retour arrière n'aurait pas de cible. `sha-<commit>` est fixe : elle relie la production au commit exact, et l'ancienne valeur suffit à revenir en arrière.
+</details>
+
+<details>
+<summary>4. Pourquoi sauvegarder la base et les artefacts ensemble ?</summary>
+
+La base dit quels modèles existent et où sont leurs fichiers ; les artefacts sont ces fichiers. Une base restaurée sans ses artefacts désigne des modèles introuvables : l'API ne peut pas charger le champion. Des artefacts sans base sont des fichiers que plus rien ne relie aux runs, aux métriques ni au code.
+</details>
+
+<details>
+<summary>5. Les sauvegardes sont dans <code>/var/backups/crop</code>, sur le serveur. Est-ce suffisant ?</summary>
+
+Non. Elles protègent des erreurs (suppression, mauvaise manipulation), pas de la perte du serveur : panne de disque, compte suspendu, erreur de l'hébergeur. D'où la copie hors du serveur (manipulation 9). La règle habituelle : trois copies, sur deux supports, dont une ailleurs.
 </details>
 
 ---
@@ -3031,6 +3443,7 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | Candidat | dernier modèle entraîné, en attente de comparaison au champion |
 | CI | intégration continue : vérification automatique de chaque modification |
 | CD | déploiement continu : livraison automatique d'une modification vérifiée |
+| Clé à commande forcée | clé SSH qui ne peut lancer qu'un programme, fixé dans `authorized_keys` (`command="…"`) |
 | Commit | état enregistré du projet dans Git |
 | Concept drift | changement de la relation entre les entrées et la bonne réponse |
 | Conteneur | image Docker en cours d'exécution |
@@ -3038,6 +3451,7 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | Dependabot | robot de GitHub qui propose les mises à jour des dépendances en pull requests |
 | Docker Compose | description et lancement de plusieurs conteneurs |
 | DVC | outil de versionnage des données |
+| Empreinte du serveur (SSH) | clé publique propre à un serveur SSH, vérifiée par le client (`known_hosts`) pour déjouer l'usurpation |
 | Empreinte md5 | identifiant calculé à partir du contenu d'un fichier |
 | Environnement virtuel | dossier `.venv` contenant Python et les bibliothèques du projet |
 | Étiquette d'image | nom d'une version d'une image Docker : `latest`, `etape-13`, `sha-<commit>` |
@@ -3056,6 +3470,7 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | JSON Lines | format texte : un objet JSON par ligne |
 | Kolmogorov-Smirnov (test) | test qui compare deux échantillons d'une variable ; renvoie une p-value |
 | Métrique | résultat chiffré enregistré dans un run |
+| Minuteur systemd (*timer*) | lancement d'un service à heure fixe, avec journal et rattrapage après un arrêt |
 | MLOps | pratiques qui rendent un projet de ML reproductible, traçable, vérifié et déployable |
 | Paramètre (MLflow) | réglage d'entrée enregistré dans un run |
 | p-value | probabilité d'un écart au moins aussi grand si rien n'a changé ; petite p-value : dérive |
@@ -3067,9 +3482,13 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | Registre de modèles | catalogue des versions de modèles retenues |
 | Réseau Docker | réseau virtuel qui relie des conteneurs ; chacun y est joignable par son nom ; Compose en crée un par projet |
 | Réseau interne (Docker) | réseau sans accès à Internet ni port publiable (`internal: true`) |
+| Restauration | remise en place des données à partir d'une sauvegarde |
+| Retour arrière (*rollback*) | remise en service de la version précédente quand la nouvelle échoue |
 | Reverse proxy | serveur web placé devant une application : HTTPS, puis transmission des requêtes (Nginx) |
 | Run | exécution enregistrée dans MLflow |
+| Sauvegarde | copie datée des données (base de MLflow, artefacts, journal), relue avant d'être gardée |
 | Schéma | description des données attendues |
+| Secret (GitHub Actions) | réglage chiffré du dépôt, lisible par les workflows seulement, masqué dans les journaux |
 | Signature | description des entrées et sorties d'un modèle |
 | Stockage distant (*remote*) | endroit où DVC envoie les données |
 | Stratification | découpage qui conserve la proportion de chaque classe |
@@ -3078,6 +3497,7 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | Tunnel SSH | port du poste relié, par une connexion SSH chiffrée, à un port du serveur |
 | uv | outil de gestion de Python et des dépendances |
 | Validation croisée | évaluation répétée sur plusieurs plis du jeu d'entraînement |
+| Variable (GitHub Actions) | réglage lisible du dépôt, lu par les workflows (`vars.NOM`) |
 | VPS | machine virtuelle louée, avec une adresse IP publique, administrée par SSH |
 | Volume Docker | stockage qui survit aux conteneurs |
 | YAML | format texte lisible, utilisé pour la configuration |
@@ -3142,5 +3562,8 @@ L'entraînement demande les données (DVC), le code et ses dépendances, et du c
 | `docker compose images api` | image utilisée par le service `api` (étape 13) |
 | `ssh -N -L 5002:127.0.0.1:5001 <serveur>` | tunnel vers le MLflow du serveur (étape 14) |
 | `docker compose config --quiet` | vérifier le fichier Compose et ses variables (étape 14) |
+| `sudo systemctl start crop-sauvegarde` | sauvegarder maintenant (étape 15) |
+| `journalctl -u crop-sauvegarde -n 20` | résultats des sauvegardes (étape 15) |
+| `SSH_ORIGINAL_COMMAND="deployer sha-<commit>" ./deployer.sh` | déployer une version à la main, sur le serveur (étape 15) |
 | `docker compose down` | arrêter ; les données sont conservées |
 | `docker compose down -v` | arrêter et supprimer les données |
