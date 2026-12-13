@@ -3287,14 +3287,14 @@ La clé est acceptée, mais seul `deployer.sh` s'exécute, et il refuse ce qui n
 D=<compte>/crop_recommendation_cours
 gh secret set VPS_CLE_SSH -R $D < ~/.ssh/deploiement_crop
 gh variable set VPS_HOTE -R $D --body "<adresse du serveur>"
-ssh-keyscan -t ed25519 <adresse du serveur> 2>/dev/null | gh variable set VPS_EMPREINTE -R $D
+ssh-keyscan -t ed25519 <adresse du serveur> 2>/dev/null | grep -v '^#' | gh variable set VPS_EMPREINTE -R $D
 gh variable set SITE_URL -R $D --body "https://<votre domaine>"
 rm ~/.ssh/deploiement_crop         # la clé privée ne sert qu'à GitHub, qui la garde
 ```
 
 Sans `gh` : *Settings* → *Secrets and variables* → *Actions*, onglets *Secrets* et *Variables*.
 
-`ssh-keyscan` lit l'empreinte du serveur à travers le réseau. Vérifiez qu'elle est bien la sienne en comparant les deux lignes suivantes, qui doivent être identiques :
+`ssh-keyscan` lit l'empreinte du serveur à travers le réseau (`grep -v '^#'` retire sa ligne de commentaire). Vérifiez qu'elle est bien la sienne en comparant les deux lignes suivantes, qui doivent être identiques :
 
 ```bash
 ssh-keyscan -t ed25519 <adresse du serveur> 2>/dev/null | ssh-keygen -lf -
@@ -3389,6 +3389,7 @@ Une sauvegarde ratée apparaît en rouge dans `systemctl status crop-sauvegarde`
 | --- | --- | --- |
 | le job `deploy` n'apparaît pas, ou est ignoré (*skipped*) | variable `VPS_HOTE` absente, ou push sur une autre branche que `main` | manipulation 5 ; `gh variable list -R <compte>/crop_recommendation_cours` |
 | `Host key verification failed` | `VPS_EMPREINTE` vide, ou lue sous un autre nom que `VPS_HOTE` (adresse IP d'un côté, domaine de l'autre) | refaire `ssh-keyscan` avec exactement la valeur de `VPS_HOTE` |
+| `Connection refused` après plusieurs `ssh` rapprochés | le pare-feu limite SSH (`ufw limit`) : au-delà de 6 connexions en 30 s, les suivantes sont refusées | attendre une minute ; un déploiement n'ouvre qu'une connexion |
 | `Permission denied (publickey)` | ligne `authorized_keys` mal collée, droits trop ouverts sur `.ssh`, ou `deploiement` absent de `AllowUsers` | manipulation 4 ; sur le serveur : `sudo journalctl -u ssh -n 20` |
 | `Images sha-… introuvables` | `IMAGE` absent de `.env` (le serveur cherche les images du dépôt du cours), ou paquet privé | `grep '^IMAGE' /opt/apps/crop/.env` ; visibilité du paquet (étape 13) |
 | `.env: Permission denied` dans le job | `.env` a perdu son groupe (`sed -i` ou éditeur qui remplace le fichier) | `sudo chgrp deploiement .env && chmod 660 .env` |
