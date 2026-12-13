@@ -85,3 +85,51 @@ jobs:
                   # les deux constructions parallèles ne s'écrasent pas l'une l'autre.
                   cache-from: type=gha,scope=${{ matrix.dockerfile }}
                   cache-to: type=gha,mode=min,scope=${{ matrix.dockerfile }}
+
+    # Job 3 : le déploiement continu (étape 13). Après la publication des images, GitHub se connecte
+    # au serveur par SSH et lance deployer.sh, la seule commande que sa clé autorise.
+    # Seulement pour un push sur main, et seulement si le dépôt a un serveur configuré (variable
+    # VPS_HOTE) : dans un fork sans serveur, le job est ignoré, sans erreur.
+    deploy:
+        needs: image # attend les deux images (les deux lignes de la matrice)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_HOTE != ''
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions: {} # aucun droit sur le dépôt : ce job n'en lit ni n'en modifie rien
+        # Un seul déploiement à la fois : un push pendant un déploiement attend son tour.
+        concurrency:
+            group: deploiement
+            cancel-in-progress: false
+        # L'environnement « production » : la page du dépôt affiche le dernier déploiement et son adresse.
+        environment:
+            name: production
+            url: ${{ vars.SITE_URL }}
+        steps:
+            # Secret (illisible, même pour les collaborateurs) : la clé privée, qui donne le droit d'agir.
+            # Variables (lisibles) : l'adresse et l'empreinte du serveur, qui ne donnent aucun droit.
+            - name: Clé SSH et empreinte du serveur
+              env:
+                  CLE: ${{ secrets.VPS_CLE_SSH }}
+                  EMPREINTE: ${{ vars.VPS_EMPREINTE }}
+              run: |
+                  install -d -m 700 ~/.ssh
+                  printf '%s\n' "$CLE" > ~/.ssh/id_ed25519
+                  chmod 600 ~/.ssh/id_ed25519
+                  printf '%s\n' "$EMPREINTE" > ~/.ssh/known_hosts
+            # StrictHostKeyChecking=yes : refuse tout serveur dont l'empreinte diffère (usurpation).
+            # sha-<7 premiers caractères du commit> : l'étiquette publiée par le job image (type=sha).
+            - name: Déployer sur le serveur
+              env:
+                  HOTE: ${{ vars.VPS_HOTE }}
+              run: ssh -o StrictHostKeyChecking=yes "deploiement@$HOTE" "deployer sha-${GITHUB_SHA::7}"
+            # Vérification de l'extérieur, par l'adresse publique, comme un utilisateur.
+            - name: Vérifier l'API
+              env:
+                  SITE: ${{ vars.SITE_URL }}
+              run: |
+                  for _ in $(seq 1 10); do
+                      curl -fsS "$SITE/health" && exit 0
+                      sleep 6
+                  done
+                  echo "L'API ne répond pas sur $SITE/health" >&2
+                  exit 1

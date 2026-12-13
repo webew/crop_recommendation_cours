@@ -37,6 +37,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-10` | API en conteneur | `Dockerfile.api`, service `api` dans Docker Compose | |
 | `etape-11` | Image publiée et dépendances à jour | la CI publie l'image de l'API sur `ghcr.io` ; Dependabot propose les mises à jour | |
 | `etape-12` | Déploiement sur un serveur | `deploy/` : les images publiées sur un VPS, Nginx en HTTPS, MLflow joint par tunnel SSH | |
+| `etape-13` | Déploiement continu et sauvegardes | chaque push sur `main` déployé par la CI, retour arrière automatique ; sauvegarde quotidienne de MLflow et restauration | |
 
 ## Contenu
 
@@ -60,11 +61,11 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `tests/` | Tests automatisés (pytest) |
 | `videos/` | Scripts qui fabriquent les vidéos du cours (voir `videos/README.md`) |
 | `.vscode/settings.json` | Ruff à l'enregistrement dans VS Code |
-| `.github/workflows/ci.yml` | Intégration continue (GitHub Actions) : tests, puis publication de l'image de l'API |
+| `.github/workflows/ci.yml` | Intégration et déploiement continus (GitHub Actions) : tests, publication des images, déploiement sur le serveur |
 | `.github/dependabot.yml` | Mises à jour automatiques des dépendances, proposées en pull requests |
 | `compose.yaml` | Services Docker : PostgreSQL, serveur MLflow, API |
 | `compose.ghcr.yaml` | Variante : l'API vient de l'image publiée au lieu d'être construite |
-| `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`) |
+| `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`), `deployer.sh` (lancé par la CI, retour arrière automatique), `sauvegarder.sh` et son minuteur systemd |
 | `Dockerfile.mlflow`, `Dockerfile.api` | Images du serveur MLflow et de l'API |
 | `.dockerignore` | Fichiers exclus des images (secrets, données, environnement) |
 | `.env.example` | Modèle du fichier des secrets `.env` (ignoré par Git) |
@@ -295,6 +296,17 @@ docker compose images api                                            # image ré
 ```
 
 Aucun secret à créer : le job se connecte avec le jeton temporaire `GITHUB_TOKEN`, autorisé à écrire dans le registre par `permissions: packages: write`.
+
+### Déploiement continu
+
+Après un push sur `main`, le job `deploy` se connecte au serveur par SSH et y lance `deploy/deployer.sh` avec l'étiquette `sha-<commit>` qui vient d'être publiée ; le script installe la nouvelle version et revient à la précédente si l'API ne démarre pas. Le job vérifie ensuite `<SITE_URL>/health`. Il est ignoré tant que le dépôt n'a pas de serveur configuré (variable `VPS_HOTE`) : réglages et installation du serveur dans le manuel, étape 13.
+
+| Réglage du dépôt (*Settings* → *Secrets and variables* → *Actions*) | Contenu |
+| --- | --- |
+| secret `VPS_CLE_SSH` | clé privée réservée au déploiement, limitée sur le serveur à `deployer.sh` |
+| variable `VPS_HOTE` | adresse du serveur |
+| variable `VPS_EMPREINTE` | empreinte du serveur (`ssh-keyscan -t ed25519 <VPS_HOTE>`) |
+| variable `SITE_URL` | adresse publique de l'API (`https://…`) |
 
 ### Dependabot
 
