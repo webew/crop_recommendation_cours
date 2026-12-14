@@ -18,6 +18,10 @@ monitoring:
     drift_method: ks # test de Kolmogorov-Smirnov, variable par variable
     drift_threshold: 0.05 # dérive si la p-value est inférieure
     drift_share: 0.1 # part de variables en dérive qui déclenche l'alerte : 1 sur 7 suffit
+    # Sur le serveur (étape 18) :
+    window_days: 7 # requêtes comparées : celles des 7 derniers jours
+    reference_url: s3://crop-donnees/dvc # le stockage DVC, où lire les données du champion
+    experiment_name: crop-recommendation-surveillance # rapports de dérive, à part des entraînements
 model:
     params:
         n_estimators: 200

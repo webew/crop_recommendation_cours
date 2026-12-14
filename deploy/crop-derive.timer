@@ -1,0 +1,13 @@
+# /etc/systemd/system/crop-derive.timer : la surveillance de la dérive chaque nuit (étape 18).
+# Prochaines exécutions : systemctl list-timers crop-derive
+[Unit]
+Description=Surveillance quotidienne de la dérive (crop)
+
+[Timer]
+# après la sauvegarde de 3 h 15
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

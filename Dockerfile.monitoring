@@ -1,0 +1,27 @@
+# Image de la surveillance de la dérive (étape 18) : lancée chaque nuit, elle fait son travail et s'arrête.
+# Elle est à part de l'image de l'API, qui n'a besoin ni d'Evidently ni d'un accès au stockage S3.
+FROM python:3.13-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.15 /uv /uvx /bin/
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-default-groups --group monitoring --no-install-project
+
+COPY README.md ./
+COPY src/ src/
+COPY config/ config/
+RUN uv sync --locked --no-default-groups --group monitoring
+
+RUN useradd --create-home app && mkdir logs && chown app:app logs
+USER app
+
+# GIT_PYTHON_REFRESH : MLflow signale l'absence de Git dans l'image ; ce message n'apprend rien ici
+ENV PATH="/app/.venv/bin:$PATH" \
+    GIT_PYTHON_REFRESH=quiet \
+    MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR=false
+
+CMD ["drift-prod"]

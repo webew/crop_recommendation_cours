@@ -21,6 +21,7 @@ tune = "crop_recommendation_tp.tune:main"
 promote = "crop_recommendation_tp.promote:main"
 simulate = "crop_recommendation_tp.simulate:main"
 drift = "crop_recommendation_tp.drift:main"
+drift-prod = "crop_recommendation_tp.drift_prod:main"
 
 [build-system]
 requires = ["uv_build>=0.11.29,<0.14.0"]
@@ -34,6 +35,7 @@ dev = [
     "ruff>=0.17.3",
 ]
 monitoring = [
+    "boto3>=1.40", # lire dans S3 les données du champion (étape 18)
     "evidently>=0.7.23",
 ]
 

@@ -86,3 +86,19 @@ tests:
             values: "1x20"
       promql_expr_test:
           - { expr: 'count(ALERTS{alertname="Sauvegarde trop ancienne", alertstate="firing"})', eval_time: 10m, exp_samples: [{ value: 1 }] }
+
+    - name: dérive détectée, puis disparue
+      interval: 1m
+      input_series:
+          - series: crop_drift_detected
+            values: "0x5 1x5 0x5"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Dérive des données"})', eval_time: 4m, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Dérive des données", alertstate="firing"})', eval_time: 8m, exp_samples: [{ value: 1 }] }
+          - { expr: 'count(ALERTS{alertname="Dérive des données"})', eval_time: 15m, exp_samples: [] }
+
+    - name: surveillance de la dérive jamais lancée
+      interval: 1m
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Surveillance de la dérive en panne", alertstate="firing"})', eval_time: 10m, exp_samples: [{ value: 1 }] }
+

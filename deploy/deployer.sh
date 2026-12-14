@@ -58,7 +58,7 @@ nettoyer_images() {
     # par version) rempliraient le disque. On ne garde que la version en service et la précédente,
     # et on ne touche qu'aux images de cette application.
     local depot
-    for depot in $(docker compose config --images | sed 's/:[^:]*$//' | sort -u); do
+    for depot in $(docker compose --profile derive config --images | sed 's/:[^:]*$//' | sort -u); do
         docker images "$depot" --format '{{.Repository}}:{{.Tag}}' \
             | grep -E ':(sha|etape)-' | grep -vx -e "$depot:$tag" -e "$depot:$ancien" \
             | xargs -r docker rmi > /dev/null 2>&1 || true
@@ -68,7 +68,8 @@ nettoyer_images() {
 echo "Version en service : $ancien ; nouvelle version : $tag"
 
 # 1. Télécharger les images, sans rien changer encore. IMAGE_TAG passé ainsi l'emporte sur celui de .env.
-if ! IMAGE_TAG="$tag" docker compose pull --quiet; then
+# --profile derive : aussi l'image de la surveillance de la dérive (étape 18), que « up » ne démarre pas.
+if ! IMAGE_TAG="$tag" docker compose --profile derive pull --quiet; then
     echo "Images $tag introuvables (la CI les a-t-elle publiées ?) : rien n'a changé, $ancien reste en service." >&2
     exit 1
 fi

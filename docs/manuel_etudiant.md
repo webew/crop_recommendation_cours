@@ -33,6 +33,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 15 : déploiement continu et sauvegardes](#étape-15--déploiement-continu-et-sauvegardes)
    - [Étape 16 : stockage objet (S3)](#étape-16--stockage-objet-s3)
    - [Étape 17 : surveillance du service](#étape-17--surveillance-du-service)
+   - [Étape 18 : surveillance de la dérive en production](#étape-18--surveillance-de-la-dérive-en-production)
 8. [Glossaire](#glossaire)
 9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -42,7 +43,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-17`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-18`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -125,7 +126,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15), range les données dans un stockage objet S3 (étape 16) et surveille le service (étape 17). La surveillance de la dérive en production et le réentraînement automatique sont en cours de rédaction.
+Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15), range les données dans un stockage objet S3 (étape 16) surveille le service (étape 17) et la dérive des données (étape 18). Le réentraînement automatique est en cours de rédaction.
 
 ### Le cycle de vie d'un modèle
 
@@ -4229,6 +4230,254 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 
 ---
 
+## Étape 18 : surveillance de la dérive en production
+
+### Pourquoi cette étape
+
+L'étape 12 sait détecter une dérive, mais il faut penser à la lancer, sur un poste, après avoir copié le journal. L'étape 17 surveille le service, pas le modèle. Si le climat des parcelles change en juillet, personne ne lance `uv run drift` avant qu'un agriculteur se plaigne.
+
+Cette étape confie la comparaison au serveur : **chaque nuit**, il compare les requêtes des 7 derniers jours aux données qui ont entraîné le champion, et une alerte s'affiche dans Grafana s'il y a dérive.
+
+```text
+ SERVEUR, chaque nuit à 4 h
+ MLflow ──── champion : data_md5 = 5e743dd4… ──┐
+                                               ▼
+ Garage (S3) ── dvc/files/md5/5e/743dd4… ──► conteneur « derive » ──► MLflow : rapport HTML
+ volume api_logs ── requêtes reçues ───────────┘        │
+                                                        ▼
+                         /var/lib/crop/mesures/derive.prom ──► node-exporter ──► Prometheus ──► Grafana
+```
+
+### Notions
+
+**Référence retrouvée, et non copiée.** La bonne référence est le jeu d'entraînement **du champion en service**, qui change à chaque promotion. Le champion porte le tag `data_md5` (étape 5), et DVC range chaque fichier dans S3 sous son empreinte (étape 16) : le serveur retrouve seul les bonnes données.
+
+**Traitement par lot (*batch*).** Un programme qui démarre, fait son travail et s'arrête, à l'inverse d'un service comme l'API. Ici, un conteneur lancé par un minuteur systemd, comme la sauvegarde.
+
+**Fenêtre glissante.** On compare les requêtes des 7 derniers jours, pas tout le journal : une année de requêtes normales cacherait une semaine anormale.
+
+**Surveiller le surveillant.** Une dérive qu'on ne mesure plus ressemble à une absence de dérive. Une seconde alerte se déclenche si la mesure de la nuit n'a pas réussi depuis 26 h.
+
+### Prérequis
+
+- Les étapes 16 et 17 faites : Garage et la surveillance installés.
+- Le champion entraîné sur des données enregistrées avec `dvc add`, puis envoyées avec `dvc push`.
+- Sur le serveur : environ 1 Go de mémoire libre pendant le traitement, et 6 Go de disque (image de 3 Go ; `deployer.sh` garde deux versions).
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-18
+uv sync                  # nouvelle dépendance : boto3
+```
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `src/crop_recommendation_tp/drift_prod.py` | nouveau : la commande `drift-prod` |
+| `Dockerfile.monitoring` | nouveau : l'image de la surveillance (Evidently), à part de celle de l'API |
+| `.github/workflows/ci.yml` | la CI publie aussi cette troisième image |
+| `config/config.yaml` | `window_days`, `reference_url`, `experiment_name` |
+| `deploy/compose.yaml` | le service `derive`, que `up` ne démarre pas |
+| `deploy/surveiller-derive.sh`, `crop-derive.service`, `crop-derive.timer` | nouveaux : le traitement de chaque nuit |
+| `deploy/derive.env.example` | nouveau : la clé S3 en lecture seule |
+| `deploy/deployer.sh` | télécharge aussi la nouvelle image |
+| `deploy/surveillance/` | deux alertes, leurs tests et quatre panneaux |
+| `tests/test_drift_prod.py` | 4 nouveaux tests |
+
+### Lecture du code : `drift_prod.py`
+
+```python
+def get_champion_data(client, config):
+    version = client.get_model_version_by_alias(...)
+    md5 = client.get_run(version.run_id).data.tags.get("data_md5", "")
+    if not md5 or md5.endswith("-modified"):
+        raise ValueError(...)
+    champion_config = mlflow.artifacts.load_dict(f"runs:/{version.run_id}/config.yaml")
+    return str(version.version), md5, champion_config["split"]
+```
+
+- Tout vient du run du champion : ses données (`data_md5`) et son **découpage** (`config.yaml`, enregistré comme artefact). La référence est ainsi le jeu d'entraînement exact, pas une approximation.
+- Un suffixe `-modified` signale des données jamais enregistrées par DVC : elles ne sont pas dans S3, la commande s'arrête et le dit.
+
+```python
+    content = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    if hashlib.md5(content).hexdigest() != md5:
+        raise ValueError(...)
+```
+
+L'objet est rangé sous son empreinte : la recalculer prouve qu'on a lu le bon fichier.
+
+La comparaison elle-même n'est pas réécrite : `run_report` et `summarize` viennent de `drift.py` (étape 12).
+
+### Lecture : le service `derive` et le script
+
+```yaml
+    derive:
+        image: ${IMAGE:-ghcr.io/…}-monitoring:${IMAGE_TAG}
+        profiles: [derive]
+        env_file:
+            - path: derive.env
+              required: false
+        volumes:
+            - api_logs:/app/logs:ro
+        networks:
+            - interne # joindre mlflow
+            - stockage # joindre garage
+```
+
+- `profiles` : `docker compose up` ignore ce service. Il ne s'exécute que sur demande (`docker compose run`).
+- Même `IMAGE_TAG` que l'API : la surveillance et le service viennent du même commit.
+- Le journal est monté **en lecture seule**.
+
+Dans `surveiller-derive.sh` :
+
+```bash
+docker compose run --rm --no-deps -T derive > "$tmp"
+chmod 644 "$tmp"
+mv "$tmp" "$MESURES/derive.prom"
+```
+
+La commande écrit les mesures sur sa sortie standard, et les messages sur la sortie d'erreur (visibles avec `journalctl`). Si elle échoue, l'ancien fichier reste en place : sa date vieillit, et l'alerte « en panne » finit par se déclencher.
+
+### Manipulations
+
+**1. Mettre à jour le `main` de votre fork** (poste), pour que la CI publie les images, dont `-monitoring` :
+
+```bash
+git checkout main
+git pull https://github.com/webew/crop_recommendation_cours.git main
+git push
+```
+
+**2. Copier les fichiers** (poste, à la racine du dépôt) :
+
+```bash
+ssh -t <serveur> 'mkdir -p /tmp/etape18'
+scp -r deploy/compose.yaml deploy/deployer.sh deploy/surveiller-derive.sh \
+    deploy/crop-derive.service deploy/crop-derive.timer deploy/surveillance <serveur>:/tmp/etape18/
+```
+
+Puis, sur le serveur :
+
+```bash
+cd /tmp/etape18
+sudo install -m 644 compose.yaml /opt/apps/crop/
+sudo install -m 755 deployer.sh surveiller-derive.sh /opt/apps/crop/
+sudo install -m 644 crop-derive.service crop-derive.timer /etc/systemd/system/
+sudo cp -R surveillance/. /opt/apps/surveillance/
+cd /opt/apps/surveillance && sudo docker compose up -d && sudo docker compose restart prometheus grafana
+```
+
+**3. Créer la clé de la surveillance**, en lecture seule (serveur) :
+
+```bash
+alias garage='sudo docker exec -e RUST_LOG=warn garage /garage'
+garage key create crop-surveillance
+garage bucket allow --read crop-donnees --key crop-surveillance
+cd /opt/apps/crop
+sudo install -m 600 /dev/null derive.env
+garage key info crop-surveillance --show-secret \
+    | awk '/Key ID/ {print "AWS_ACCESS_KEY_ID=" $3}
+           /Secret key/ {print "AWS_SECRET_ACCESS_KEY=" $3}
+           END {print "AWS_DEFAULT_REGION=garage"; print "S3_ENDPOINT_URL=http://garage:3900"}' \
+    | sudo tee derive.env > /dev/null
+```
+
+**4. Lancer à la main** (serveur) :
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start crop-derive
+sudo journalctl -u crop-derive -n 15 --no-pager -o cat
+cat /var/lib/crop/mesures/derive.prom
+```
+
+Avec moins de 50 requêtes sur 7 jours : `il en faut au moins 50 pour conclure`. Ce n'est pas un échec.
+
+**5. Programmer chaque nuit** (serveur) :
+
+```bash
+sudo systemctl enable --now crop-derive.timer
+systemctl list-timers crop-derive
+```
+
+**6. Provoquer une dérive** (poste), puis relancer la mesure (serveur) :
+
+```bash
+uv run simulate --scenario region-chaude --url https://<votre domaine>
+```
+
+```bash
+sudo systemctl start crop-derive
+sudo journalctl -u crop-derive -n 15 --no-pager -o cat    # → temperature … DÉRIVE
+```
+
+Une autre variable peut apparaître aussi, par exemple `ph` lors de l'essai de mise au point : c'est la fausse alerte de l'étape 12.
+
+Dans Grafana : la tuile « Dérive des données » passe au rouge, la p-value de `temperature` aussi, et l'alerte « Dérive des données » se déclenche.
+
+**7. Lire le rapport.** Avec le tunnel vers MLflow (étape 14), ouvrez <http://127.0.0.1:5002>, expérience `crop-recommendation-surveillance`, dernier run, artefact `drift_report.html`.
+
+**8. Tester les alertes** (serveur) :
+
+```bash
+cd /opt/apps/surveillance
+sudo docker compose exec prometheus promtool test rules /etc/prometheus/alertes_test.yml    # → SUCCESS
+```
+
+### À observer
+
+- L'alerte reste active tant que les requêtes anormales sont dans la fenêtre de 7 jours, et jusqu'à la mesure de la nuit suivante. Sur un serveur d'essai, on peut repartir de zéro en supprimant le journal (`docker exec crop-api rm logs/requests.jsonl`) ; en production, **jamais** : ce sont les données à analyser.
+- Chaque nuit ajoute un run : l'historique des p-values se compare dans MLflow.
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `derive.env absent` | manipulation 3 non faite | créer la clé et le fichier |
+| `référence introuvable` | champion entraîné sur des données non enregistrées | `dvc add`, `dvc push`, puis `uv run train` et `uv run promote` |
+| `NoSuchKey` | données jamais envoyées dans S3 | `uv run dvc push` (étape 16) |
+| `AccessDenied` ou `Forbidden` | clé sans droit sur le bucket | `garage bucket allow --read …` |
+| `manifest unknown` au lancement | l'image `-monitoring` de la version en service n'existe pas | manipulation 1 : la version en service est antérieure à l'étape |
+| `network stockage declared as external, but could not be found` | Garage n'est pas démarré | étape 16 |
+
+### Limites, à discuter
+
+- **Dérive des entrées seulement.** Si la relation entre mesures et culture change (*concept drift*), rien ne le montre : il faut les résultats des récoltes.
+- **Le trafic d'essai compte** : les requêtes de `simulate` sont mêlées à celles des vrais utilisateurs.
+- **Personne n'est prévenu** hors de Grafana (étape 17).
+- **Et ensuite ?** Une alerte demande de collecter de nouvelles données étiquetées et de réentraîner. L'automatiser est l'objet de la suite du cours.
+
+### Questions de compréhension
+
+<details>
+<summary>1. Pourquoi ne pas copier une fois pour toutes les données d'entraînement sur le serveur ?</summary>
+
+Après une nouvelle promotion, le champion peut avoir été entraîné sur d'autres données : on comparerait les requêtes à la mauvaise référence, sans aucune erreur visible. Le tag `data_md5` suit le champion.
+</details>
+
+<details>
+<summary>2. Pourquoi une clé en lecture seule ?</summary>
+
+La surveillance n'a rien à écrire dans le stockage. Si ce conteneur était compromis, il ne pourrait ni modifier ni supprimer les données.
+</details>
+
+<details>
+<summary>3. Il n'y a eu que 10 requêtes cette semaine. La tuile dit « pas de conclusion », et non « pas de dérive ». Pourquoi ?</summary>
+
+Avec 10 requêtes, le test manque de puissance : ne rien détecter ne prouve rien. Afficher « pas de dérive » rassurerait à tort.
+</details>
+
+<details>
+<summary>4. La dérive est détectée. Faut-il réentraîner tout de suite ?</summary>
+
+Pas sur les requêtes du journal : elles ne contiennent pas la bonne réponse. Il faut d'abord lire le rapport (capteur déréglé ? nouvelle région ?), puis collecter des données étiquetées.
+</details>
+
+---
+
 ## Glossaire
 
 | Terme | Définition |
@@ -4382,5 +4631,7 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 | `curl http://127.0.0.1:8002/metrics` | mesures publiées par l'API (étape 17) |
 | `ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>` | tunnel vers Grafana et Prometheus (étape 17) |
 | `docker compose exec prometheus promtool test rules /etc/prometheus/alertes_test.yml` | tester les alertes, dans `/opt/apps/surveillance` (étape 17) |
+| `sudo systemctl start crop-derive` | mesurer la dérive maintenant (étape 18) |
+| `sudo journalctl -u crop-derive -n 15` | résultat des mesures de dérive (étape 18) |
 | `docker compose down` | arrêter ; les données sont conservées |
 | `docker compose down -v` | arrêter et supprimer les données |

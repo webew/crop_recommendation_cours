@@ -44,6 +44,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-15` | Déploiement continu et sauvegardes | chaque push sur `main` déployé par la CI, retour arrière automatique ; sauvegarde quotidienne de MLflow et restauration | |
 | `etape-16` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
 | `etape-17` | Surveillance du service | mesures de l'API ; `deploy/surveillance/` : Prometheus, Grafana et node-exporter, tableau de bord et cinq alertes testées | |
+| `etape-18` | Dérive en production | chaque nuit, le serveur compare les requêtes aux données du champion (lues dans S3) ; rapport dans MLflow, deux alertes | |
 
 ## Contenu
 
@@ -61,6 +62,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/promote.py` | Commande `promote` : choix du modèle champion |
 | `src/crop_recommendation_tp/api.py` | API de prédiction, qui sert le modèle champion |
 | `src/crop_recommendation_tp/monitoring.py` | Journal des requêtes de l'API : écriture et lecture |
+| `src/crop_recommendation_tp/drift_prod.py` | Commande `drift-prod` : la dérive, mesurée sur le serveur (manuel, étape 18) |
 | `src/crop_recommendation_tp/metrics.py` | Mesures de l'API, publiées sur le port 8002 pour Prometheus |
 | `src/crop_recommendation_tp/simulate.py` | Commande `simulate` : envoie à l'API des parcelles du jeu de test, selon un scénario |
 | `src/crop_recommendation_tp/drift.py` | Commande `drift` : compare le journal aux données d'entraînement (Evidently) |
@@ -77,7 +79,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `compose.ghcr.yaml` | Variante : l'API vient de l'image publiée au lieu d'être construite |
 | `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`), `deployer.sh` (lancé par la CI, retour arrière automatique), `sauvegarder.sh` et son minuteur systemd ; `garage/` : stockage objet S3 (Garage), une application à part |
 | `deploy/surveillance/` | Surveillance du service, une application à part : Prometheus, Grafana, node-exporter, alertes et tableau de bord |
-| `Dockerfile.mlflow`, `Dockerfile.api` | Images du serveur MLflow et de l'API |
+| `Dockerfile.mlflow`, `Dockerfile.api`, `Dockerfile.monitoring` | Images du serveur MLflow, de l'API et de la surveillance de la dérive |
 | `.dockerignore` | Fichiers exclus des images (secrets, données, environnement) |
 | `.env.example` | Modèle du fichier des secrets `.env` (ignoré par Git) |
 
@@ -321,6 +323,7 @@ uv run ruff format --check .  # mise en forme
 | `tests/test_train.py` | 1 | `train` et `tune` donnent le même score pour les mêmes réglages |
 | `tests/test_promote.py` | 11 | Règle de promotion, dans tous les cas du tableau ci-dessus |
 | `tests/test_api.py` | 13 | Routes `/health` et `/predict`, erreurs 422, comptage des requêtes, démarrage sans champion |
+| `tests/test_drift_prod.py` | 4 | Dérive sur le serveur : détection, minimum de requêtes, fenêtre, données non enregistrées |
 | `tests/test_metrics.py` | 4 | Mesures publiées pour Prometheus : lecture, séries à 0 dès le démarrage, port réglable |
 
 Les tests utilisent de petits tableaux fabriqués et une base MLflow SQLite temporaire (fixture `config` de `tests/conftest.py`) : ils s'exécutent sans les données, sans Docker et sans serveur MLflow.

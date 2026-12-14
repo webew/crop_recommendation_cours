@@ -106,10 +106,33 @@ services:
         mem_limit: 1g
         # Le contrôle de santé est dans l'image (HEALTHCHECK de Dockerfile.api, route /health).
 
+    # La surveillance de la dérive (étape 18) n'est pas un service qui tourne : surveiller-derive.sh la lance
+    # chaque nuit (docker compose run). « profiles » : docker compose up l'ignore.
+    derive:
+        image: ${IMAGE:-ghcr.io/webew/crop_recommendation_cours}-monitoring:${IMAGE_TAG:?IMAGE_TAG absent de .env}
+        profiles: [derive]
+        environment:
+            MLFLOW_TRACKING_URI: http://crop-mlflow:5000
+        env_file:
+            - path: derive.env # clé S3 en lecture seule
+              required: false # absent tant que l'étape 18 n'est pas installée
+        volumes:
+            - api_logs:/app/logs:ro # le journal des requêtes, en lecture seule
+        networks:
+            - interne # joindre mlflow
+            - stockage # joindre garage
+        security_opt:
+            - no-new-privileges:true
+        cap_drop:
+            - ALL
+        mem_limit: 1g
+
 networks:
     interne:
         internal: true # sans accès à Internet ni port publiable : postgres n'est joignable que d'ici
     publication: {}
+    stockage:
+        external: true # créé par l'application Garage (étape 16)
 
 volumes:
     postgres_data:

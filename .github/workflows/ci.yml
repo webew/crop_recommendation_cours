@@ -50,6 +50,8 @@ jobs:
                       image: ghcr.io/${{ github.repository }} # ghcr.io/webew/crop_recommendation_cours
                     - dockerfile: Dockerfile.mlflow # le serveur MLflow (avec le pilote PostgreSQL)
                       image: ghcr.io/${{ github.repository }}-mlflow # ghcr.io/webew/crop_recommendation_cours-mlflow
+                    - dockerfile: Dockerfile.monitoring # la surveillance de la dérive (Evidently), lancée chaque nuit
+                      image: ghcr.io/${{ github.repository }}-monitoring # ghcr.io/webew/crop_recommendation_cours-monitoring
         permissions:
             contents: read
             packages: write # droit d'écrire dans ghcr.io, limité à ce job
@@ -91,7 +93,7 @@ jobs:
     # Seulement pour un push sur main, et seulement si le dépôt a un serveur configuré (variable
     # VPS_HOTE) : dans un fork sans serveur, le job est ignoré, sans erreur.
     deploy:
-        needs: image # attend les deux images (les deux lignes de la matrice)
+        needs: image # attend les trois images (les trois lignes de la matrice)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.VPS_HOTE != ''
         runs-on: ubuntu-latest
         timeout-minutes: 15

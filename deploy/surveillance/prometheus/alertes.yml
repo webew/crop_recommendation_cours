@@ -54,3 +54,19 @@ groups:
             annotations:
                 summary: Aucune sauvegarde réussie depuis plus de 26 heures.
                 action: "sudo journalctl -u crop-sauvegarde -n 50"
+
+          # La dérive (étape 18), mesurée chaque nuit par surveiller-derive.sh.
+          - alert: Dérive des données
+            expr: crop_drift_detected == 1
+            annotations:
+                summary: Les requêtes des 7 derniers jours s'écartent des données d'entraînement du champion.
+                action: "lire le rapport dans MLflow (expérience crop-recommendation-surveillance)"
+
+          - alert: Surveillance de la dérive en panne
+            expr: |
+                time() - crop_drift_last_run_timestamp_seconds > 26 * 3600
+                or absent(crop_drift_last_run_timestamp_seconds)
+            for: 5m
+            annotations:
+                summary: Aucune mesure de la dérive réussie depuis plus de 26 heures.
+                action: "sudo journalctl -u crop-derive -n 50"

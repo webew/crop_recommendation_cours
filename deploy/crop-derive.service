@@ -1,0 +1,12 @@
+# /etc/systemd/system/crop-derive.service : lance surveiller-derive.sh (étape 18).
+# Démarré chaque nuit par crop-derive.timer ; à la main : sudo systemctl start crop-derive
+[Unit]
+Description=Surveillance de la dérive des requêtes (crop)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/apps/crop/surveiller-derive.sh
+Nice=10
+IOSchedulingClass=idle
