@@ -13,6 +13,8 @@
 # Puis les données de DVC (étape 14) : le bucket crop-donnees de Garage, copié dans /var/backups/crop/donnees/.
 # Il faut la clé en lecture seule crop-sauvegarde, dans stockage.env, à côté de ce script.
 #
+# Quand tout a réussi, il note la date dans /var/lib/crop/mesures/, pour la surveillance (étape 15).
+#
 # Lancer à la main :   sudo systemctl start crop-sauvegarde
 # Voir les résultats : sudo journalctl -u crop-sauvegarde
 # =============================================================================
@@ -21,6 +23,7 @@ set -euo pipefail
 DOSSIER="${DOSSIER:-/var/backups/crop}"
 JOURS=14
 MOIS_JOURS=400
+MESURES="${MESURES:-/var/lib/crop/mesures}"
 
 install -d -m 700 "$DOSSIER"
 final="$DOSSIER/crop_$(date +%F)"
@@ -70,3 +73,15 @@ rclone() { # rclone dans un conteneur, sur le réseau de Garage ; configuré par
 rclone copy garage:crop-donnees /donnees
 rclone check --one-way --log-level ERROR garage:crop-donnees /donnees # chaque objet du bucket est dans la copie, identique
 echo "Données $DOSSIER/donnees : $(find "$DOSSIER/donnees" -type f | wc -l) objet(s), $(du -sh "$DOSSIER/donnees" | cut -f1)."
+
+# La date de cette réussite, pour l'alerte « Sauvegarde trop ancienne » (étape 15). En toute fin : set -e arrête
+# le script à la première erreur, la date n'avance donc que si TOUT a réussi. node-exporter lit ce fichier
+# (755 et 644 : il n'est pas root). mv remplace le fichier d'un coup : jamais de lecture d'un fichier à moitié écrit.
+install -d -m 755 "$MESURES"
+{
+    echo "# HELP crop_backup_last_success_timestamp_seconds Date de la dernière sauvegarde complète et réussie"
+    echo "# TYPE crop_backup_last_success_timestamp_seconds gauge"
+    echo "crop_backup_last_success_timestamp_seconds $(date +%s)"
+} > "$MESURES/sauvegarde.tmp"
+chmod 644 "$MESURES/sauvegarde.tmp"
+mv "$MESURES/sauvegarde.tmp" "$MESURES/sauvegarde.prom"

@@ -1,0 +1,25 @@
+# Configuration de Prometheus (étape 15) : qui interroger, à quel rythme, combien de temps garder.
+
+global:
+    scrape_interval: 15s # Prometheus vient LIRE les mesures ; les services ne lui envoient rien
+    evaluation_interval: 15s # rythme d'évaluation des alertes
+
+rule_files:
+    - alertes.yml
+
+# Une cible (target) par service. Le nom du job devient l'étiquette « job » de chaque mesure.
+# Pour chaque cible, Prometheus ajoute la mesure « up » : 1 si elle a répondu, 0 sinon.
+# État des cibles : http://127.0.0.1:9090/targets
+scrape_configs:
+    - job_name: api
+      static_configs:
+          - targets: ["crop-api:8002"] # le port des mesures (metrics_port), pas celui de l'API
+    - job_name: serveur
+      static_configs:
+          - targets: ["node-exporter:9100"]
+
+storage:
+    tsdb:
+        retention: # la première limite atteinte supprime les mesures les plus anciennes
+            time: 90d
+            size: 2GB

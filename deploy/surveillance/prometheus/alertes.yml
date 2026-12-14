@@ -1,0 +1,56 @@
+# Les alertes (étape 15), évaluées toutes les 15 s par Prometheus.
+#
+#   expr : la question posée aux mesures ; l'alerte existe tant que la réponse n'est pas vide ;
+#   for  : depuis combien de temps la réponse doit durer. Avant, l'alerte est « pending » (en attente) ;
+#          après, « firing » (déclenchée). Cela évite d'alerter pour un redémarrage de quelques secondes.
+#
+# Elles s'affichent dans Grafana (panneau « Alertes en cours ») et sur http://127.0.0.1:9090/alerts.
+# Rien n'est envoyé : pour être prévenu, il faudrait ajouter Alertmanager, sans changer ces règles.
+# Vérification, sans attendre de vraies pannes : alertes_test.yml.
+
+groups:
+    - name: crop
+      rules:
+          - alert: API arrêtée
+            expr: up{job="api"} == 0
+            for: 2m
+            annotations:
+                summary: Prometheus ne joint plus l'API depuis 2 minutes.
+                action: "docker compose ps, puis docker compose logs --tail 50 api"
+
+          - alert: Erreurs de l'API
+            expr: sum(increase(crop_requests_total{code="500"}[10m])) > 0
+            annotations:
+                summary: L'API a répondu au moins une erreur 500 dans les 10 dernières minutes.
+                action: "docker compose logs api ; si un nouveau champion est en cause, remettre l'alias sur l'ancienne version"
+
+          # Au moins 20 requêtes : sur 3 requêtes, une seule erreur de saisie donnerait 33 %.
+          - alert: Trop de requêtes rejetées
+            expr: |
+                sum(increase(crop_requests_total{route="/predict", code="422"}[10m]))
+                    / sum(increase(crop_requests_total{route="/predict"}[10m])) > 0.10
+                and sum(increase(crop_requests_total{route="/predict"}[10m])) >= 20
+            annotations:
+                summary: Plus de 10 % des requêtes des 10 dernières minutes ne respectent pas le schéma.
+                action: chercher la source (capteur défaillant, application mal configurée)
+
+          - alert: Disque presque plein
+            expr: |
+                max(1 - node_filesystem_avail_bytes{mountpoint=~"/|/var/lib|/var/lib/docker"}
+                    / node_filesystem_size_bytes) > 0.85
+            for: 10m
+            annotations:
+                summary: Le disque du serveur est rempli à plus de 85 %.
+                action: "df -h, docker system df ; supprimer les images inutilisées"
+
+          # Une sauvegarde par jour, vers 3 h 15 : 26 h laissent 2 h de marge. On surveille la dernière
+          # réussite plutôt que l'échec : une sauvegarde qui n'a pas du tout été lancée est vue aussi.
+          # absent(…) : la mesure n'existe pas, aucune sauvegarde n'a donc jamais réussi.
+          - alert: Sauvegarde trop ancienne
+            expr: |
+                time() - crop_backup_last_success_timestamp_seconds > 26 * 3600
+                or absent(crop_backup_last_success_timestamp_seconds)
+            for: 5m
+            annotations:
+                summary: Aucune sauvegarde réussie depuis plus de 26 heures.
+                action: "sudo journalctl -u crop-sauvegarde -n 50"

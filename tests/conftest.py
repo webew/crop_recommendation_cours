@@ -17,5 +17,8 @@ def config(tmp_path, monkeypatch):
             "champion_alias": "champion",
         },
         "tuning": {"scoring": "f1_macro"},
+        "monitoring": {
+            "metrics_port": 0,  # 0 : le système choisit un port libre
+        },
     }
     mlflow.set_tracking_uri(None)
