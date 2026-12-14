@@ -1,0 +1,11 @@
+# La source de données de Grafana : Prometheus, joint par son nom dans le réseau Docker.
+apiVersion: 1
+datasources:
+    - name: Prometheus
+      uid: prometheus # identifiant fixe, repris par le tableau de bord
+      type: prometheus
+      url: http://prometheus:9090
+      isDefault: true
+      editable: false
+      jsonData:
+          timeInterval: 15s # le scrape_interval de prometheus.yml

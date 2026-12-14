@@ -1,0 +1,88 @@
+# Tests des alertes : des mesures inventées, et les alertes attendues à un instant donné.
+#
+#   docker run --rm --entrypoint promtool -v "$PWD/deploy/surveillance/prometheus:/regles:ro" \
+#       prom/prometheus:v3.17.0 test rules /regles/alertes_test.yml
+#
+# values: "1x10 0x20" = la valeur 1, répétée 10 fois de plus, puis 0, répétée 20 fois de plus (une par minute).
+#         "0+6x30"    = 0, 6, 12… : un compteur qui augmente de 6 par minute.
+
+rule_files: [alertes.yml]
+evaluation_interval: 1m
+
+tests:
+    - name: API arrêtée, puis relancée
+      interval: 1m
+      input_series:
+          - series: up{job="api"}
+            values: "1x9 0x9 1x10" # arrêtée de la 10e à la 19e minute
+      alert_rule_test:
+          - { eval_time: 11m, alertname: API arrêtée, exp_alerts: [] } # depuis 1 minute : on attend
+          - eval_time: 12m
+            alertname: API arrêtée
+            exp_alerts:
+                - exp_labels: { job: api }
+                  exp_annotations:
+                      summary: Prometheus ne joint plus l'API depuis 2 minutes.
+                      action: "docker compose ps, puis docker compose logs --tail 50 api"
+          - { eval_time: 21m, alertname: API arrêtée, exp_alerts: [] } # relancée
+
+    - name: une seule erreur 500 suffit, et l'alerte s'éteint ensuite
+      interval: 1m
+      input_series:
+          - series: crop_requests_total{route="/predict", code="500"}
+            values: "0x10 1x30"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Erreurs de l''API"})', eval_time: 9m, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Erreurs de l''API", alertstate="firing"})', eval_time: 12m, exp_samples: [{ value: 1 }] }
+          - { expr: 'count(ALERTS{alertname="Erreurs de l''API"})', eval_time: 30m, exp_samples: [] }
+
+    - name: requêtes rejetées, 5 % puis 40 %
+      interval: 1m
+      input_series:
+          - series: crop_requests_total{route="/predict", code="200"}
+            values: "0+19x30 570+12x30"
+          - series: crop_requests_total{route="/predict", code="422"}
+            values: "0+1x30 30+8x30"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Trop de requêtes rejetées"})', eval_time: 25m, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Trop de requêtes rejetées", alertstate="firing"})', eval_time: 45m, exp_samples: [{ value: 1 }] }
+
+    - name: peu de requêtes, pas de conclusion
+      interval: 1m
+      input_series:
+          - series: crop_requests_total{route="/predict", code="200"}
+            values: "0x10 1x30"
+          - series: crop_requests_total{route="/predict", code="422"}
+            values: "0x10 2x30"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Trop de requêtes rejetées"})', eval_time: 15m, exp_samples: [] }
+
+    - name: disque rempli à 80 %, puis à 90 %
+      interval: 1m
+      input_series:
+          - series: node_filesystem_size_bytes{mountpoint="/"}
+            values: "100x60"
+          - series: node_filesystem_avail_bytes{mountpoint="/"}
+            values: "20x19 10x40"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Disque presque plein"})', eval_time: 15m, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Disque presque plein", alertstate="firing"})', eval_time: 25m, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Disque presque plein", alertstate="firing"})', eval_time: 31m, exp_samples: [{ value: 1 }] }
+
+    # Dans ces tests, l'horloge part de 0 : une sauvegarde réussie à l'instant 0 a 25 h à la 25e heure.
+    - name: sauvegarde vieille de 25 h, puis de 27 h
+      interval: 1h
+      input_series:
+          - series: crop_backup_last_success_timestamp_seconds
+            values: "0x30"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Sauvegarde trop ancienne"})', eval_time: 25h, exp_samples: [] }
+          - { expr: 'count(ALERTS{alertname="Sauvegarde trop ancienne", alertstate="firing"})', eval_time: 27h, exp_samples: [{ value: 1 }] }
+
+    - name: aucune sauvegarde n'a jamais réussi
+      interval: 1m
+      input_series:
+          - series: up{job="serveur"}
+            values: "1x20"
+      promql_expr_test:
+          - { expr: 'count(ALERTS{alertname="Sauvegarde trop ancienne", alertstate="firing"})', eval_time: 10m, exp_samples: [{ value: 1 }] }

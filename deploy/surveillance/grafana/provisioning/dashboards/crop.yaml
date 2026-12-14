@@ -1,0 +1,9 @@
+# Les tableaux de bord de Grafana : tous les fichiers JSON de ce dossier, relus automatiquement.
+apiVersion: 1
+providers:
+    - name: crop
+      type: file
+      updateIntervalSeconds: 30 # relit le dossier toutes les 30 s
+      allowUiUpdates: false # le fichier fait foi : pour modifier, exporter le JSON et le commiter
+      options:
+          path: /etc/grafana/dashboards

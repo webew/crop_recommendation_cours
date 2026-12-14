@@ -32,6 +32,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 14 : déploiement sur un serveur](#étape-14--déploiement-sur-un-serveur)
    - [Étape 15 : déploiement continu et sauvegardes](#étape-15--déploiement-continu-et-sauvegardes)
    - [Étape 16 : stockage objet (S3)](#étape-16--stockage-objet-s3)
+   - [Étape 17 : surveillance du service](#étape-17--surveillance-du-service)
 8. [Glossaire](#glossaire)
 9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -41,7 +42,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-16`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-17`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -124,7 +125,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15), et range les données dans un stockage objet S3 (étape 16). La surveillance en production et le réentraînement automatique sont en cours de rédaction.
+Les phases 1 et 2 se font en local. La phase 3 prépare la production (journal des requêtes, surveillance de la dérive, image publiée), puis déploie l'application sur un serveur (étape 14), automatise ses mises en production et la sauvegarde (étape 15), range les données dans un stockage objet S3 (étape 16) et surveille le service (étape 17). La surveillance de la dérive en production et le réentraînement automatique sont en cours de rédaction.
 
 ### Le cycle de vie d'un modèle
 
@@ -3471,7 +3472,7 @@ La solution habituelle est un **stockage objet** compatible S3, joignable par le
 ### Prérequis
 
 - L'étape 15 faite : l'application tourne dans `/opt/apps/crop`, la sauvegarde est installée.
-- Sur le serveur : environ 300 Mo de mémoire libre et 200 Mo de disque (image de Garage : 100 Mo, plus les données).
+- Sur le serveur : environ 300 Mo de mémoire libre et 250 Mo de disque (images de Garage, 100 Mo, et de rclone, 130 Mo, plus les données).
 - Sur le poste : les données dans le cache DVC. Vérifiez, **avant** de changer d'étape, que `uv run dvc status` répond `Data and pipelines are up to date.`
 
 ### Passer à l'étape
@@ -3792,11 +3793,448 @@ On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont
 
 ---
 
+## Étape 17 : surveillance du service
+
+### Pourquoi cette étape
+
+L'application tourne, se met à jour et se sauvegarde seule. Mais si l'API s'arrête un samedi, qui le voit ? Aujourd'hui : le premier utilisateur gêné, le lundi. De même, une sauvegarde qui échoue chaque nuit ne se remarque que le jour où on en a besoin.
+
+Cette étape répond en permanence à quatre questions :
+
+- L'API est-elle **en service**, et répond-elle **vite** ?
+- Reçoit-elle des **requêtes invalides** ? L'étape 11 laissait cette question ouverte : les requêtes rejetées (422) ne sont pas dans le journal.
+- Le **serveur** a-t-il encore de la place sur le disque ?
+- La **sauvegarde** de la nuit a-t-elle réussi ?
+
+Elle surveille le **service**, pas encore le **modèle** : une API peut répondre vite et sans erreur avec un modèle dépassé. La dérive en production fera l'objet de l'étape 18.
+
+```text
+ SERVEUR
+ API ─────────────── port 8002 ──┐
+                                 │  toutes les 15 s
+ disque, mémoire ─┐              ▼
+                  node-exporter ─► Prometheus ───► Grafana ◄─── tunnel SSH ─── POSTE
+ sauvegarder.sh ──┘                mesures         tableau de bord             http://127.0.0.1:3000
+ (date de la dernière réussite)    + alertes
+```
+
+### Notions
+
+**Mesure (*metric*).** Nombre qui décrit le service à un instant, avec un nom et des étiquettes : `crop_requests_total{route="/predict", code="422"} 25`. Chaque combinaison d'étiquettes est une **série**, suivie dans le temps. À ne pas confondre avec les métriques de MLflow (étape 5), qui décrivent un **modèle** : ici, on décrit un **programme en marche**.
+
+**Trois types de mesures.**
+
+| Type | Comportement | Exemple |
+| --- | --- | --- |
+| Compteur (*counter*) | ne fait qu'augmenter ; repart de 0 quand le programme redémarre | nombre de requêtes |
+| Jauge (*gauge*) | monte et descend | mémoire utilisée |
+| Histogramme | compte les valeurs par tranches | durée des réponses |
+
+**Prometheus.** Base de données de mesures. À intervalle régulier, il **vient lire** les mesures de chaque service : les services ne lui envoient rien. S'il n'arrive pas à lire un service, il sait que ce service est en panne, et il l'enregistre dans la mesure `up` (1 ou 0).
+
+**Exportateur (*exporter*).** Petit programme qui publie les mesures d'un système qui ne sait pas le faire. **node-exporter** publie celles du serveur : disque, mémoire, processeur.
+
+**PromQL.** Langage de requête de Prometheus. Un compteur brut est peu parlant (« 12 408 requêtes depuis le démarrage »). On lui applique une fonction : `rate(…[5m])`, le débit par seconde sur 5 minutes, ou `increase(…[24h])`, l'augmentation sur 24 heures. Les deux tiennent compte des remises à zéro.
+
+**95ᵉ centile.** Durée sous laquelle se trouvent 95 % des requêtes. Une moyenne ou une médiane cache les lenteurs : si une requête sur dix prend 5 secondes, la médiane reste excellente, le 95ᵉ centile non.
+
+**Grafana.** Interface web qui interroge Prometheus et affiche les mesures dans des **tableaux de bord**.
+
+**Alerte.** Question posée en continu aux mesures. Quand la réponse devient « oui », l'alerte est d'abord **en attente** (*pending*), puis **déclenchée** (*firing*) si cela dure. L'attente évite d'alerter pour un redémarrage de quelques secondes.
+
+### Prérequis
+
+- Les étapes 15 et 16 faites : déploiement continu et sauvegarde installés.
+- Sur le serveur : environ 800 Mo de mémoire libre et 4 Go de disque (images : 1,7 Go, dont 1,4 Go pour Grafana ; mesures : 2 Go au maximum). Vérifiez avec `free -h` et `df -h /`.
+- Sur le poste : les ports 3000 et 9090 libres.
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-17
+uv sync                  # nouvelle dépendance : prometheus-client
+```
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `src/crop_recommendation_tp/metrics.py` | nouveau : les mesures de l'API, publiées sur le port 8002 |
+| `src/crop_recommendation_tp/api.py` | chaque requête est comptée et chronométrée |
+| `config/config.yaml` | `monitoring.metrics_port: 8002` |
+| `pyproject.toml`, `uv.lock` | `prometheus-client` |
+| `Dockerfile.api` | `METRICS_HOST=0.0.0.0` : les mesures sont lisibles par les autres conteneurs |
+| `deploy/surveillance/compose.yaml`, `.env.example` | nouveaux : Prometheus, Grafana et node-exporter, une application à part |
+| `deploy/surveillance/prometheus/prometheus.yml` | nouveau : qui interroger, à quel rythme, combien de temps garder |
+| `deploy/surveillance/prometheus/alertes.yml`, `alertes_test.yml` | nouveaux : les cinq alertes, et leurs tests |
+| `deploy/surveillance/grafana/` | nouveau : la source de données et le tableau de bord, décrits dans des fichiers |
+| `deploy/sauvegarder.sh` | note la date de chaque sauvegarde réussie |
+| `.gitattributes` | nouveau : fins de ligne Linux pour `deploy/`, même sous Windows |
+| `tests/test_metrics.py`, `tests/test_api.py`, `tests/conftest.py` | 11 nouveaux tests |
+
+### Lecture du code : `metrics.py`
+
+```python
+REQUETES = Counter(
+    "crop_requests_total",
+    "Requêtes reçues par l'API, par route et code de réponse",
+    ["route", "code"],
+)
+...
+for _code in ("200", "422", "500"):
+    REQUETES.labels(route="/predict", code=_code)
+```
+
+- Le nom, une description, puis les étiquettes. Par convention, le nom d'un compteur finit par `_total`, celui d'une durée par `_seconds`.
+- La boucle crée les séries de `/predict` **à 0 dès le démarrage**. Sans elle, la série des erreurs 500 n'existerait qu'à partir de la première erreur : Prometheus verrait une série qui commence à 1, sans augmentation, et l'alerte manquerait cette première erreur.
+
+```python
+def start_metrics_server(config: dict):
+    port = os.environ.get("METRICS_PORT") or config["monitoring"]["metrics_port"]
+    host = os.environ.get("METRICS_HOST") or "127.0.0.1"
+    serveur, _ = start_http_server(int(port), addr=host)
+    return serveur
+```
+
+- **Un port à part**, et non une route `/metrics` de l'API. Nginx publie **tout** le port 8000 sur Internet : une route de plus y serait visible de tous, sauf à penser à l'interdire. Le port 8002, lui, n'est publié nulle part.
+- `METRICS_HOST` : sur le poste, les mesures ne sont lisibles que du poste (`127.0.0.1`). Dans un conteneur, `127.0.0.1` désigne le conteneur lui-même : Prometheus, qui en est un autre, ne pourrait rien lire. D'où `0.0.0.0` dans `Dockerfile.api`.
+
+### Lecture du code : `api.py`
+
+```python
+@app.middleware("http")
+async def mesurer(request: Request, call_next):
+    debut = time.perf_counter()
+    code = 500  # valeur gardée si le traitement lève une exception
+    try:
+        reponse = await call_next(request)
+        code = reponse.status_code
+        return reponse
+    finally:
+        route = request.scope.get("route")
+        nom = route.path if route else "autre"
+        record_request(nom, code, time.perf_counter() - debut)
+```
+
+- Un **middleware** entoure chaque requête : il s'exécute avant et après elle. Compter dans `predict()` ne suffirait pas : une requête invalide est rejetée par FastAPI (422) **avant** d'y arriver.
+- `finally` s'exécute dans tous les cas, même si le modèle plante : l'erreur 500 est comptée.
+- `"autre"` : des robots essaient sans cesse des adresses au hasard (`/wp-admin`, `/.env`…). Avec une étiquette par adresse, chaque essai créerait une série de plus dans Prometheus, sans limite. **Une étiquette ne doit prendre que quelques valeurs connues.**
+
+La route `/predict` compte aussi les cultures prédites (`crop_predictions_total`). Les 22 séries sont créées à 0 dès le démarrage, comme celles des erreurs. Au démarrage, l'API publie la version du champion chargé (`crop_model_info`).
+
+### Lecture : `deploy/surveillance/compose.yaml`
+
+```yaml
+name: surveillance
+
+services:
+    node-exporter:
+        image: prom/node-exporter:v1.13.1
+        volumes:
+            - /:/host:ro
+        networks: [surveillance]
+
+    prometheus:
+        image: prom/prometheus:v3.17.0
+        volumes:
+            - ./prometheus:/etc/prometheus:ro
+            - prometheus_data:/prometheus
+        ports:
+            - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+        networks: [surveillance, crop_interne]
+
+    grafana:
+        image: grafana/grafana:13.4.0
+        environment:
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD absent de .env}
+        volumes:
+            - ./grafana/provisioning:/etc/grafana/provisioning:ro
+            - ./grafana/dashboards:/etc/grafana/dashboards:ro
+            - grafana_data:/var/lib/grafana
+        ports:
+            - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+        networks: [surveillance]
+
+networks:
+    surveillance: {}
+    crop_interne:
+        external: true
+```
+
+(Extrait : le fichier contient aussi le durcissement, les limites de mémoire et les contrôles de santé, comme aux étapes 14 et 16.)
+
+- **Une application à part**, comme Garage : un déploiement de l'API ne redémarre pas la surveillance, et la surveillance voit donc ce qui se passe pendant le déploiement.
+- **Le réseau `crop_interne`** appartient à la pile `crop` (réseau `interne` de l'étape 14, préfixé par le nom du projet). `external: true` : on s'y joint, on ne le crée pas. Prometheus y trouve l'API sous le nom `crop-api`.
+- **`/:/host:ro`** : node-exporter lit l'espace libre du disque du serveur, en lecture seule. Il tourne sous l'utilisateur `nobody`, qui ne peut pas lire les `.env`.
+- **`127.0.0.1`** devant les deux ports : le serveur seulement. C'est indispensable pour Prometheus, qui n'a **pas de mot de passe**.
+
+### Lecture : la configuration de Prometheus et les alertes
+
+`prometheus/prometheus.yml` :
+
+```yaml
+global:
+    scrape_interval: 15s
+rule_files:
+    - alertes.yml
+scrape_configs:
+    - job_name: api
+      static_configs:
+          - targets: ["crop-api:8002"]
+    - job_name: serveur
+      static_configs:
+          - targets: ["node-exporter:9100"]
+```
+
+Deux **cibles** (*targets*), lues toutes les 15 secondes. Le nom du `job` devient une étiquette : `up{job="api"}`.
+
+`prometheus/alertes.yml`, une règle sur cinq :
+
+```yaml
+- alert: API arrêtée
+  expr: up{job="api"} == 0
+  for: 2m
+  annotations:
+      summary: Prometheus ne joint plus l'API depuis 2 minutes.
+      action: "docker compose ps, puis docker compose logs --tail 50 api"
+```
+
+- `expr` : la question. `for` : depuis combien de temps la réponse doit être « oui ».
+- `annotations` : pour la personne qui lira l'alerte. Que se passe-t-il, et **par quoi commencer** ?
+
+| Alerte | Condition | Pourquoi |
+| --- | --- | --- |
+| API arrêtée | illisible depuis 2 min | un redémarrage normal dure moins longtemps |
+| Erreurs de l'API | au moins une erreur 500 en 10 min | une erreur 500 est toujours un défaut de notre côté |
+| Trop de requêtes rejetées | plus de 10 % de 422 en 10 min, sur 20 requêtes au moins | un capteur ou une application défaillante ; sur 3 requêtes, une faute de frappe ferait 33 % |
+| Disque presque plein | plus de 85 % depuis 10 min | plein, le disque arrête PostgreSQL, donc MLflow |
+| Sauvegarde trop ancienne | dernière réussite il y a plus de 26 h | une par nuit, plus 2 h de marge |
+
+### Lecture du code : la date de la sauvegarde
+
+À la toute fin de `deploy/sauvegarder.sh` :
+
+```bash
+install -d -m 755 "$MESURES"
+{
+    echo "# TYPE crop_backup_last_success_timestamp_seconds gauge"
+    echo "crop_backup_last_success_timestamp_seconds $(date +%s)"
+} > "$MESURES/sauvegarde.tmp"
+chmod 644 "$MESURES/sauvegarde.tmp"
+mv "$MESURES/sauvegarde.tmp" "$MESURES/sauvegarde.prom"
+```
+
+- Un script qui dure quelques secondes ne peut pas attendre que Prometheus vienne le lire. Il **laisse un fichier**, que node-exporter publie avec ses propres mesures (`--collector.textfile.directory`).
+- `set -e` arrête le script à la première erreur : la date n'avance que si **tout** a réussi, données comprises.
+- L'alerte surveille la **dernière réussite**, pas l'échec. Une sauvegarde qui n'a jamais été lancée (minuteur désactivé, serveur éteint) n'échoue pas : elle ne dit rien. Son silence, lui, se voit.
+
+### Manipulations
+
+**1. Lire les mesures comme Prometheus** (sur le poste). Pile locale de l'étape 10 démarrée, avec un champion :
+
+```bash
+docker compose stop api
+uv run fastapi dev
+```
+
+Dans un second terminal :
+
+```bash
+uv run simulate --scenario normal --n 20
+curl http://127.0.0.1:8002/metrics
+```
+
+Cherchez les lignes qui commencent par `crop_`. Attendu, entre autres : `crop_requests_total{code="200",route="/predict"} 20.0`. C'est tout ce que Prometheus lit : du texte, une mesure par ligne. Arrêtez ensuite l'API avec `Ctrl+C`.
+
+**2. Vérifier que l'API du serveur publie ses mesures** (sur le serveur) :
+
+```bash
+docker exec crop-api python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8002/metrics').read().decode()[:300])"
+```
+
+Si la réponse est `Connection refused`, la version en service est antérieure à cette étape. Mettez à jour le `main` de votre fork, depuis le poste ; la CI déploie ensuite la nouvelle version (étape 15) :
+
+```bash
+git checkout main
+git pull https://github.com/webew/crop_recommendation_cours.git main
+git push
+```
+
+**3. Copier les fichiers** (depuis le poste, à la racine du dépôt, sur `etape-17` ou `main`) :
+
+```bash
+ssh -t <serveur> 'sudo install -d -o "$USER" -g "$USER" /opt/apps/surveillance'
+scp -r deploy/surveillance <serveur>:/opt/apps/
+scp deploy/sauvegarder.sh <serveur>:/opt/apps/crop/
+```
+
+**4. Créer le mot de passe et démarrer** (sur le serveur) :
+
+```bash
+cd /opt/apps/surveillance
+install -m 600 /dev/null .env
+echo "GRAFANA_PASSWORD=$(openssl rand -hex 16)" > .env
+docker compose up -d --wait        # → trois conteneurs Healthy
+cat .env                           # le mot de passe, à copier pour la manipulation suivante
+```
+
+Au premier démarrage, Grafana crée sa base : comptez une minute.
+
+**5. Ouvrir Grafana et Prometheus.** Sur le poste, dans un terminal laissé ouvert :
+
+```bash
+ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>
+```
+
+- <http://127.0.0.1:9090/targets> : les deux cibles, `api` et `serveur`, en `UP`.
+- <http://127.0.0.1:3000> : compte `admin`, et le mot de passe de la manipulation 4. Le tableau de bord « Recommandation de cultures » est la page d'accueil.
+
+Choisissez « 15 dernières minutes » en haut à droite.
+
+**6. Envoyer du trafic** (sur le poste, Git Bash ou macOS) :
+
+```bash
+uv run simulate --scenario normal --url https://<votre domaine>
+```
+
+En moins d'une minute, les requêtes, leur durée et les cultures prédites apparaissent.
+
+**7. Brancher la sauvegarde** (sur le serveur) :
+
+```bash
+cd /opt/apps/crop
+chmod 755 sauvegarder.sh
+sudo systemctl start crop-sauvegarde
+cat /var/lib/crop/mesures/sauvegarde.prom    # → crop_backup_last_success_timestamp_seconds 17…
+```
+
+La tuile « Dernière sauvegarde réussie » passe de « aucune donnée » à quelques secondes. Avant cette manipulation, l'alerte « Sauvegarde trop ancienne » était en attente ou déclenchée : c'est normal, aucune réussite n'était connue. Elle s'éteint.
+
+**8. Simuler un capteur défaillant** (sur le poste, Git Bash ou macOS) : un pH de 15, quarante fois.
+
+```bash
+for i in $(seq 40); do
+    curl -s -o /dev/null -w '%{http_code} ' -X POST https://<votre domaine>/predict -H "Content-Type: application/json" \
+        -d '{"N": 90, "P": 42, "K": 43, "temperature": 20.8, "humidity": 82.0, "ph": 15, "rainfall": 202.9}'
+done                               # → 422 422 422 …
+```
+
+Enchaînez dans les dix minutes qui suivent la manipulation 6 : 40 requêtes rejetées sur 240, soit 17 %. L'alerte « Trop de requêtes rejetées » se déclenche en moins d'une minute, et la courbe jaune monte. Elle s'éteint seule, une dizaine de minutes plus tard.
+
+**9. Arrêter l'API** (sur le serveur). C'est une vraie panne : votre API ne répond plus pendant quelques minutes.
+
+```bash
+cd /opt/apps/crop
+docker compose stop api
+```
+
+Dans Grafana, la tuile « API » passe à « ✕ Arrêtée » en 15 à 45 secondes, et l'alerte apparaît **en attente** (*pending*). Deux minutes plus tard, elle est **déclenchée** (*firing*). Relancez :
+
+```bash
+docker compose start api
+```
+
+Le panneau « Historique des alertes » garde la trace de la panne : son début, sa fin.
+
+**10. Tester les alertes sans panne** (sur le serveur) :
+
+```bash
+cd /opt/apps/surveillance
+docker compose exec prometheus promtool test rules /etc/prometheus/alertes_test.yml    # → SUCCESS
+```
+
+On ne remplit pas un disque pour vérifier une alerte. `alertes_test.yml` donne à Prometheus des mesures inventées (« disque à 80 %, puis à 90 % »), et vérifie quelles alertes existent à quel moment. C'est `pytest` (étape 4), pour des alertes.
+
+### À observer
+
+Dans <http://127.0.0.1:9090/query>, essayez ces requêtes PromQL, en onglet *Graph* :
+
+| Requête | Ce qu'elle montre |
+| --- | --- |
+| `crop_requests_total` | les compteurs bruts, par route et code |
+| `rate(crop_requests_total{route="/predict"}[5m]) * 60` | le débit, en requêtes par minute |
+| `increase(crop_requests_total{route="/predict", code="200"}[1h])` | les prédictions de la dernière heure |
+| `up` | l'état des cibles : le trou de la manipulation 9 |
+
+- Après la manipulation 9, le compteur brut est **reparti de 0**, mais `increase` n'a presque rien perdu : Prometheus reconnaît une remise à zéro.
+- `increase` donne parfois un nombre à virgule, ou 676 au lieu de 673. Prometheus lit toutes les 15 secondes et **estime** ce qui s'est passé aux bords de la période. Il sert à suivre des tendances ; pour un compte exact, il y a le journal des requêtes (étape 11).
+- `/health` est appelée toutes les 10 secondes par Docker (contrôle de santé). C'est pourquoi le tableau de bord ne compte que `/predict`.
+
+### Exploitation
+
+| Besoin | Où | Commande ou action |
+| --- | --- | --- |
+| Ouvrir Grafana | poste | `ssh -N -L 3000:127.0.0.1:3000 <serveur>`, puis <http://127.0.0.1:3000> |
+| Modifier une alerte | poste, puis serveur | modifier `alertes.yml` et son test, commiter, copier le fichier, puis `docker compose restart prometheus` |
+| Modifier le tableau de bord | poste, puis serveur | modifier `grafana/dashboards/crop.json`, commiter, copier ; Grafana relit le dossier toutes les 30 s |
+| Mot de passe de Grafana perdu | serveur | `docker exec surveillance-grafana grafana cli admin reset-admin-password <nouveau>` |
+| Arrêter la surveillance | serveur | `cd /opt/apps/surveillance && docker compose down` : l'API continue, les mesures sont conservées |
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `network crop_interne declared as external, but could not be found` | la pile `crop` n'a jamais été démarrée sur cette machine | `cd /opt/apps/crop && docker compose up -d`, puis relancer la surveillance |
+| cible `api` en `DOWN`, alors que l'API répond | l'API en service est antérieure à l'étape 17 | manipulation 2 |
+| `GRAFANA_PASSWORD absent de .env` | `.env` absent ou vide | manipulation 4 |
+| mot de passe refusé après une modification de `.env` | Grafana ne lit `GRAFANA_PASSWORD` qu'à la création de sa base | `grafana cli admin reset-admin-password` (voir « Exploitation ») |
+| `bind: address already in use` à l'ouverture du tunnel | le port 3000 ou 9090 du poste est pris | choisir un autre port du poste : `-L 3001:127.0.0.1:3000`, puis <http://127.0.0.1:3001> |
+| une règle modifiée n'a pas d'effet | Prometheus ne relit pas ses fichiers seul | `docker compose restart prometheus` |
+| « Sauvegarde trop ancienne » juste après l'installation | aucune sauvegarde réussie avec le nouveau script | manipulation 7 |
+| `'bash\r': No such file or directory` au lancement d'un script | fins de ligne Windows | encadré « Poste sous Windows », étape 14 |
+
+### Limites, à discuter
+
+- **Personne n'est prévenu.** Les alertes s'affichent dans Grafana : il faut l'ouvrir pour les voir. Pour recevoir un message (e-mail, messagerie d'équipe), on ajoute **Alertmanager**, le service de Prometheus qui regroupe et envoie les alertes. Les règles ne changent pas.
+- **La surveillance est sur le serveur qu'elle surveille.** S'il tombe, elle tombe avec lui, en silence. Une vérification depuis l'extérieur, même très simple (appeler `/health` toutes les quelques minutes), est le complément habituel.
+- **Le modèle n'est pas surveillé.** « Cultures prédites » montre un changement visible, sans dire s'il est important. Comparer les requêtes reçues aux données d'entraînement, c'est l'étape 18.
+
+### Questions de compréhension
+
+<details>
+<summary>1. Prometheus vient lire les mesures, les services n'envoient rien. Quel avantage quand un service tombe en panne ?</summary>
+
+Un service en panne ne peut plus rien envoyer : avec un envoi par le service, son silence ressemblerait à « rien à signaler ». Comme Prometheus attend une réponse, l'absence de réponse est elle-même une information : `up` passe à 0.
+</details>
+
+<details>
+<summary>2. Pourquoi les requêtes sont-elles comptées dans un middleware, et non dans <code>predict()</code> ?</summary>
+
+FastAPI contrôle les entrées avant d'appeler `predict()`. Une requête invalide reçoit une erreur 422 sans jamais y entrer : comptée dans la fonction, elle serait invisible. Or ce sont justement ces requêtes qui signalent un capteur défaillant.
+</details>
+
+<details>
+<summary>3. On veut savoir d'où viennent les requêtes. Pourquoi ne pas ajouter une étiquette avec l'adresse IP du client ?</summary>
+
+Chaque valeur d'étiquette crée une nouvelle série, gardée en mémoire par Prometheus. Des milliers d'adresses donneraient des milliers de séries, multipliées par le nombre de routes et de codes. Ce détail a sa place dans un journal, pas dans une mesure. De plus, une adresse IP est une donnée personnelle.
+</details>
+
+<details>
+<summary>4. Pourquoi l'alerte porte-t-elle sur l'âge de la dernière sauvegarde réussie, et non sur l'échec de la sauvegarde ?</summary>
+
+Une sauvegarde qui n'est jamais lancée n'échoue pas : minuteur désactivé, serveur éteint à 3 h 15. L'âge de la dernière réussite couvre tous les cas : échec, oubli, sauvegarde jamais installée.
+</details>
+
+<details>
+<summary>5. Le tableau de bord et les alertes sont dans des fichiers, alors que Grafana permet de tout créer à la souris. Pourquoi ?</summary>
+
+Pour les mêmes raisons que le reste du projet : Git garde l'historique et l'auteur de chaque modification, les alertes sont testées, et on recrée la même surveillance sur un autre serveur en quelques commandes. Un tableau construit à la souris n'existe que dans le volume de ce Grafana.
+</details>
+
+<details>
+<summary>6. Toutes les alertes sont éteintes et l'API répond en 30 ms. Le modèle est-il bon ?</summary>
+
+On n'en sait rien. La surveillance du service dit que le programme fonctionne, pas que ses réponses sont justes. Un modèle entraîné pour un autre climat répond vite, sans erreur, et se trompe. Il faut surveiller aussi les données reçues (étape 18), puis, après les récoltes, comparer les prédictions à la réalité.
+</details>
+
+---
+
 ## Glossaire
 
 | Terme | Définition |
 | --- | --- |
 | Accuracy | part des prédictions correctes |
+| Alerte | question posée en continu aux mesures ; elle est en attente, puis déclenchée (étape 17) |
 | Alias | étiquette mobile posée sur une version du registre (`champion`) |
 | API | interface qui permet à un programme d'en appeler un autre |
 | Artefact | fichier joint à un run MLflow : modèle, figure, rapport, configuration |
@@ -3821,10 +4259,12 @@ On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont
 | Étiquette Git (*tag*) | nom fixe donné à un commit |
 | Evidently | bibliothèque de surveillance de modèles : tests de dérive, rapports |
 | Expérience MLflow | groupe de runs comparables |
+| Exportateur (*exporter*) | programme qui publie les mesures d'un système qui ne sait pas le faire, comme node-exporter (étape 17) |
 | F1 macro | moyenne des scores F1 de chaque classe |
 | Fausse alerte | dérive signalée par le hasard, sans changement réel |
 | Fixture | fonction pytest qui prépare ce dont un test a besoin |
 | `GITHUB_TOKEN` | jeton temporaire fourni par GitHub à chaque exécution de la CI |
+| Grafana | interface web qui affiche les mesures dans des tableaux de bord (étape 17) |
 | Graine aléatoire | valeur qui rend le hasard reproductible |
 | Garage | logiciel libre de stockage objet compatible S3, pour petits serveurs |
 | Hyperparamètre | réglage d'un modèle choisi avant l'entraînement |
@@ -3833,7 +4273,9 @@ On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont
 | Journal des requêtes | fichier où l'API enregistre chaque prédiction : mesures, culture, version du modèle |
 | JSON Lines | format texte : un objet JSON par ligne |
 | Kolmogorov-Smirnov (test) | test qui compare deux échantillons d'une variable ; renvoie une p-value |
+| Mesure (*metric*) | nombre qui décrit un service en marche, avec un nom et des étiquettes (étape 17) |
 | Métrique | résultat chiffré enregistré dans un run |
+| Middleware | code qui s'exécute avant et après chaque requête de l'API (étape 17) |
 | Minuteur systemd (*timer*) | lancement d'un service à heure fixe, avec journal et rattrapage après un arrêt |
 | MLOps | pratiques qui rendent un projet de ML reproductible, traçable, vérifié et déployable |
 | Paramètre (MLflow) | réglage d'entrée enregistré dans un run |
@@ -3841,6 +4283,7 @@ On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont
 | Pli (*fold*) | une des parts du jeu d'entraînement en validation croisée |
 | Point d'accès (*endpoint*) | adresse d'un service S3 : `http://127.0.0.1:3900` à travers le tunnel |
 | Port lié à `127.0.0.1` | port publié par Docker sur la machine seulement, injoignable depuis Internet |
+| Prometheus | base de données de mesures, qui vient les lire à intervalle régulier (étape 17) |
 | Promotion | désignation d'un nouveau champion |
 | Référence (surveillance) | données auxquelles on compare les requêtes reçues : le jeu d'entraînement |
 | Registre d'images | serveur qui stocke et distribue des images Docker : `ghcr.io`, Docker Hub |
@@ -3936,5 +4379,8 @@ On le pourrait, derrière Nginx et en HTTPS : c'est ce que fait une équipe dont
 | `SSH_ORIGINAL_COMMAND="deployer sha-<commit>" ./deployer.sh` | déployer une version à la main, sur le serveur (étape 15) |
 | `ssh -N -L 3900:127.0.0.1:3900 <serveur>` | tunnel vers le stockage S3 du serveur (étape 16) |
 | `docker exec -e RUST_LOG=warn garage /garage status` | état de Garage, sur le serveur (étape 16) |
+| `curl http://127.0.0.1:8002/metrics` | mesures publiées par l'API (étape 17) |
+| `ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>` | tunnel vers Grafana et Prometheus (étape 17) |
+| `docker compose exec prometheus promtool test rules /etc/prometheus/alertes_test.yml` | tester les alertes, dans `/opt/apps/surveillance` (étape 17) |
 | `docker compose down` | arrêter ; les données sont conservées |
 | `docker compose down -v` | arrêter et supprimer les données |

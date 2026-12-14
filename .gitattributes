@@ -1,0 +1,3 @@
+# Les fichiers de deploy/ sont copiés sur un serveur Linux : toujours des fins de ligne Linux (LF),
+# même sous Windows, où Git les convertit sinon en CRLF (erreur : « bash\r: No such file or directory »).
+deploy/** text eol=lf

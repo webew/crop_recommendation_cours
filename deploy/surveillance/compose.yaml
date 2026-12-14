@@ -1,0 +1,112 @@
+# Surveillance du service (étape 17) : à copier sur le serveur dans /opt/apps/surveillance, avec
+# prometheus/, grafana/ et .env.example (voir le manuel, étape 17).
+#
+# Trois services :
+#   node-exporter : mesure le serveur (disque, mémoire, processeur) ;
+#   prometheus    : lit toutes les 15 s les mesures de l'API et du serveur, les conserve, évalue les alertes ;
+#   grafana       : les affiche (tableau de bord « Recommandation de cultures »).
+#
+# Une application à part, comme Garage : les déploiements de l'API ne la redémarrent pas.
+# La pile crop doit avoir été démarrée une fois : c'est elle qui crée le réseau crop_interne.
+#
+# Rien n'est ouvert sur Internet. Depuis le poste, par un tunnel SSH :
+#   ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>
+
+name: surveillance
+
+x-durcissement: &durcissement # réglages communs, repris par chaque service (<<: *durcissement)
+    restart: unless-stopped
+    security_opt:
+        - no-new-privileges:true
+    cap_drop:
+        - ALL
+    logging:
+        driver: json-file
+        options:
+            max-size: 10m
+            max-file: "3"
+
+services:
+    node-exporter:
+        <<: *durcissement
+        image: prom/node-exporter:v1.13.1
+        container_name: surveillance-node-exporter
+        # Le disque du serveur, en lecture seule : le programme y lit l'espace libre, et les mesures
+        # du noyau (/proc, /sys). Il tourne sous l'utilisateur nobody, qui ne peut pas lire les .env (600).
+        command:
+            - --path.rootfs=/host
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            # Les mesures écrites dans des fichiers par des scripts : la date de la dernière sauvegarde (sauvegarder.sh).
+            - --collector.textfile.directory=/host/var/lib/crop/mesures
+        volumes:
+            - /:/host:ro
+        networks:
+            - surveillance
+        mem_limit: 64m
+        healthcheck:
+            test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:9100/"]
+            interval: 10s
+            retries: 5
+
+    prometheus:
+        <<: *durcissement
+        image: prom/prometheus:v3.17.0
+        container_name: surveillance-prometheus
+        volumes:
+            - ./prometheus:/etc/prometheus:ro # prometheus.yml et alertes.yml ; après une modification : docker compose restart prometheus
+            - prometheus_data:/prometheus
+        # Prometheus n'a pas de mot de passe : il ne doit être ouvert que sur le serveur lui-même.
+        ports:
+            - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+        networks:
+            - surveillance # joindre node-exporter, être joint par grafana
+            - crop_interne # joindre l'API : crop-api:8002
+        mem_limit: 512m
+        healthcheck:
+            test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:9090/-/healthy"]
+            interval: 10s
+            retries: 5
+
+    grafana:
+        <<: *durcissement
+        image: grafana/grafana:13.4.0
+        container_name: surveillance-grafana
+        depends_on:
+            prometheus:
+                condition: service_healthy
+        environment:
+            # Compte « admin ». Le mot de passe n'est lu qu'au premier démarrage, à la création de la base.
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?GRAFANA_PASSWORD absent de .env}
+            GF_USERS_DEFAULT_LANGUAGE: fr-FR
+            GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/crop.json # page d'accueil
+            # Aucun envoi de statistiques, ni téléchargement d'extensions au démarrage.
+            GF_ANALYTICS_REPORTING_ENABLED: "false"
+            GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+            GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+            GF_PLUGINS_PREINSTALL_DISABLED: "true"
+        volumes:
+            # La configuration vient de fichiers versionnés dans Git, pas de clics dans l'interface :
+            # on peut recréer Grafana à l'identique, sur n'importe quel serveur.
+            - ./grafana/provisioning:/etc/grafana/provisioning:ro
+            - ./grafana/dashboards:/etc/grafana/dashboards:ro
+            - grafana_data:/var/lib/grafana
+        ports:
+            - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+        networks:
+            - surveillance
+        mem_limit: 768m # environ 400 Mo en service
+        healthcheck:
+            test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:3000/api/health"]
+            interval: 10s
+            start_period: 60s
+            retries: 5
+
+networks:
+    surveillance: {}
+    crop_interne:
+        external: true # créé par la pile crop (réseau « interne » de deploy/compose.yaml)
+
+volumes:
+    prometheus_data:
+    grafana_data:

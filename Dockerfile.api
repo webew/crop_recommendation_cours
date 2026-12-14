@@ -22,7 +22,10 @@ RUN useradd --create-home app && mkdir logs && chown app:app logs
 USER app
 
 ENV PATH="/app/.venv/bin:$PATH"
-EXPOSE 8000
+# Les mesures (port 8002) doivent être lisibles depuis les autres conteneurs : Prometheus en est un.
+# EXPOSE documente les ports ; seul « ports: », dans compose.yaml, les ouvre à l'extérieur.
+ENV METRICS_HOST=0.0.0.0
+EXPOSE 8000 8002
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]

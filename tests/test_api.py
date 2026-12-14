@@ -1,3 +1,5 @@
+import urllib.request
+
 import mlflow
 import mlflow.sklearn
 import pandas as pd
@@ -5,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from mlflow import MlflowClient
 from mlflow.models import infer_signature
+from prometheus_client import REGISTRY
 from sklearn.dummy import DummyClassifier
 
 from crop_recommendation_tp import api
@@ -78,6 +81,54 @@ def test_predict_champ_manquant(client):
     mesures = {nom: valeur for nom, valeur in MESURES.items() if nom != "ph"}
     reponse = client.post("/predict", json=mesures)
     assert reponse.status_code == 422
+
+
+def mesure(nom: str, **etiquettes) -> float:
+    """Valeur d'une mesure. Les compteurs sont communs à tous les tests : on compare avant et après."""
+    return REGISTRY.get_sample_value(nom, etiquettes) or 0.0
+
+
+@pytest.mark.parametrize(
+    ("methode", "adresse", "mesures", "route", "code"),
+    [
+        ("POST", "/predict", MESURES, "/predict", "200"),
+        ("POST", "/predict", {**MESURES, "ph": 15}, "/predict", "422"),
+        ("GET", "/health", None, "/health", "200"),
+        ("GET", "/wp-admin", None, "autre", "404"),  # adresse essayée par un robot
+    ],
+)
+def test_requete_comptee(client, methode, adresse, mesures, route, code):
+    avant = mesure("crop_requests_total", route=route, code=code)
+    durees = mesure("crop_request_duration_seconds_count", route=route)
+    assert client.request(methode, adresse, json=mesures).status_code == int(code)
+    assert mesure("crop_requests_total", route=route, code=code) == avant + 1
+    assert mesure("crop_request_duration_seconds_count", route=route) == durees + 1
+
+
+def test_panne_du_modele_comptee(client, monkeypatch):
+    class ModeleEnPanne:
+        def predict(self, donnees):
+            raise ValueError("modèle en panne")
+
+    monkeypatch.setattr(api.app.state, "model", ModeleEnPanne())
+    avant = mesure("crop_requests_total", route="/predict", code="500")
+    with pytest.raises(ValueError, match="en panne"):
+        client.post("/predict", json=MESURES)
+    assert mesure("crop_requests_total", route="/predict", code="500") == avant + 1
+
+
+def test_cultures_predites_comptees(client):
+    avant = mesure("crop_predictions_total", culture="rice")
+    client.post("/predict", json=MESURES)
+    client.post("/predict", json={**MESURES, "ph": 15})  # rejetée : pas de prédiction
+    assert mesure("crop_predictions_total", culture="rice") == avant + 1
+
+
+def test_mesures_absentes_du_port_de_l_api(client):
+    assert client.get("/metrics").status_code == 404
+    port = api.app.state.metrics_server.server_port
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics") as reponse:
+        assert 'crop_model_info{run_id="' in reponse.read().decode()
 
 
 def test_demarrage_sans_champion(config, monkeypatch):

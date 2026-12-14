@@ -43,6 +43,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-14` | Déploiement sur un serveur | `deploy/` : les images publiées sur un VPS, Nginx en HTTPS, MLflow joint par tunnel SSH | |
 | `etape-15` | Déploiement continu et sauvegardes | chaque push sur `main` déployé par la CI, retour arrière automatique ; sauvegarde quotidienne de MLflow et restauration | |
 | `etape-16` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
+| `etape-17` | Surveillance du service | mesures de l'API ; `deploy/surveillance/` : Prometheus, Grafana et node-exporter, tableau de bord et cinq alertes testées | |
 
 ## Contenu
 
@@ -60,6 +61,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/promote.py` | Commande `promote` : choix du modèle champion |
 | `src/crop_recommendation_tp/api.py` | API de prédiction, qui sert le modèle champion |
 | `src/crop_recommendation_tp/monitoring.py` | Journal des requêtes de l'API : écriture et lecture |
+| `src/crop_recommendation_tp/metrics.py` | Mesures de l'API, publiées sur le port 8002 pour Prometheus |
 | `src/crop_recommendation_tp/simulate.py` | Commande `simulate` : envoie à l'API des parcelles du jeu de test, selon un scénario |
 | `src/crop_recommendation_tp/drift.py` | Commande `drift` : compare le journal aux données d'entraînement (Evidently) |
 | `data/raw/crop_recommendation.csv.dvc` | Étiquette DVC des données : empreinte md5 et taille |
@@ -74,6 +76,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `compose.yaml` | Services Docker : PostgreSQL, serveur MLflow, API |
 | `compose.ghcr.yaml` | Variante : l'API vient de l'image publiée au lieu d'être construite |
 | `deploy/` | Déploiement sur un serveur : `compose.yaml` (images publiées), `.env.example`, site Nginx (`nginx-crop.conf`), `deployer.sh` (lancé par la CI, retour arrière automatique), `sauvegarder.sh` et son minuteur systemd ; `garage/` : stockage objet S3 (Garage), une application à part |
+| `deploy/surveillance/` | Surveillance du service, une application à part : Prometheus, Grafana, node-exporter, alertes et tableau de bord |
 | `Dockerfile.mlflow`, `Dockerfile.api` | Images du serveur MLflow et de l'API |
 | `.dockerignore` | Fichiers exclus des images (secrets, données, environnement) |
 | `.env.example` | Modèle du fichier des secrets `.env` (ignoré par Git) |
@@ -294,6 +297,15 @@ uv run drift                                                  # → temperature 
 - Evidently est dans le groupe de dépendances `monitoring`, installé par `uv sync` mais absent de l'image de l'API (`--no-default-groups`).
 - Evidently 0.7 ne fonctionne pas avec pandas 3 : le projet utilise pandas 2 (`pandas>=2.3,<3`).
 
+## Surveillance du service
+
+L'API publie ses mesures (requêtes, codes de réponse, durées, cultures prédites, version du champion) sur un port à part, 8002, qui n'est pas exposé sur Internet. Sur le serveur, `deploy/surveillance/` lit ces mesures (Prometheus), les affiche (Grafana) et déclenche cinq alertes : API arrêtée, erreurs 500, trop de requêtes rejetées, disque presque plein, sauvegarde trop ancienne. Installation et manipulations : manuel, étape 17.
+
+```bash
+curl http://127.0.0.1:8002/metrics     # avec l'API lancée par uv run fastapi dev
+ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>     # Grafana et Prometheus du serveur
+```
+
 ## Tests et qualité du code
 
 ```bash
@@ -308,7 +320,8 @@ uv run ruff format --check .  # mise en forme
 | `tests/test_data.py` | 4 | Variables explicatives, découpage stratifié et reproductible, plis de validation croisée |
 | `tests/test_train.py` | 1 | `train` et `tune` donnent le même score pour les mêmes réglages |
 | `tests/test_promote.py` | 11 | Règle de promotion, dans tous les cas du tableau ci-dessus |
-| `tests/test_api.py` | 5 | Routes `/health` et `/predict`, erreurs 422, démarrage sans champion |
+| `tests/test_api.py` | 13 | Routes `/health` et `/predict`, erreurs 422, comptage des requêtes, démarrage sans champion |
+| `tests/test_metrics.py` | 4 | Mesures publiées pour Prometheus : lecture, séries à 0 dès le démarrage, port réglable |
 
 Les tests utilisent de petits tableaux fabriqués et une base MLflow SQLite temporaire (fixture `config` de `tests/conftest.py`) : ils s'exécutent sans les données, sans Docker et sans serveur MLflow.
 
