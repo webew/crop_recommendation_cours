@@ -33,6 +33,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 15 : surveillance du service](#étape-15--surveillance-du-service)
 8. Phase 4, l'année suivante
    - [Étape 16 : l'année suivante, la dérive des données](#étape-16--lannée-suivante-la-dérive-des-données)
+   - [Étape 17 : l'année suivante, l'adéquation du modèle et le réentraînement](#étape-17--lannée-suivante-ladéquation-du-modèle-et-le-réentraînement)
 9. [Glossaire](#glossaire)
 10. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
@@ -42,7 +43,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-16`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-17`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -125,7 +126,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 publie l'image de l'application (étape 11), puis la déploie sur un serveur (étape 12), automatise ses mises en production et la sauvegarde (étape 13), range les données dans un stockage objet S3 (étape 14) et surveille le service (étape 15). La phase 4 reprend l'histoire un an plus tard : le groupement d'agriculteurs publie le fichier de l'année suivante. On mesure si les relevés ont changé (étape 16), puis si le modèle est toujours bon (étape 17, en cours de rédaction).
+Les phases 1 et 2 se font en local. La phase 3 publie l'image de l'application (étape 11), puis la déploie sur un serveur (étape 12), automatise ses mises en production et la sauvegarde (étape 13), range les données dans un stockage objet S3 (étape 14) et surveille le service (étape 15). La phase 4 reprend l'histoire un an plus tard : le groupement d'agriculteurs publie le fichier de l'année suivante. On mesure si les relevés ont changé (étape 16), puis si le modèle est toujours bon (étape 17), avant de décider s'il faut le réentraîner.
 
 ### Le cycle de vie d'un modèle
 
@@ -4201,11 +4202,333 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 
 ---
 
+## Étape 17 : l'année suivante, l'adéquation du modèle et le réentraînement
+
+### Pourquoi cette étape
+
+L'étape 16 dit si les mesures ont changé. Elle ne dit pas si le modèle se trompe : l'année chaude et l'année sèche dérivent toutes les deux, et l'année `cultures` ne dérive pas du tout, alors que le riz y a échoué sur 43 parcelles (*concept drift*, diapo 14).
+
+Pour savoir si le modèle trouve encore les bonnes cultures, il faut **la bonne réponse**. Les récoltes de l'année 2 la donnent : pour chaque parcelle, la culture qui a réussi. Cette étape note le champion sur l'année 2, remplit le tableau de l'étape 16, puis, si le modèle est inadapté, referme la boucle du cycle de vie : on versionne l'année 2 avec DVC, on réentraîne, on promeut, et l'API sert le nouveau modèle.
+
+Elle corrige aussi un piège de `promote`. Depuis l'étape 8, il compare deux scores de validation croisée. Calculés sur **des données différentes**, ces scores ne se comparent plus.
+
+```text
+ RÉCOLTES        POSTE                                               SERVEUR
+ année 2    ──►  uv run new-year ──► uv run drift, uv run evaluate
+                        │ inadapté
+                        ▼
+                 dvc add ──► dvc push ──────────────────────────────► Garage (S3)
+                 git commit
+                 uv run train ──► uv run promote ──────────────────► MLflow : nouveau champion
+                 git push ──► CI ──► déploiement ──────────────────► l'API recharge le champion
+```
+
+### Notions
+
+**Vérité terrain.** La bonne réponse, connue après coup : ici, la culture qui a réellement réussi. Elle arrive avec un retard (une saison), et elle passe par un humain qui la vérifie.
+
+**Adéquation du modèle.** Le modèle trouve-t-il encore les bonnes cultures sur les nouvelles données ? On la mesure par l'exactitude, globale **et par culture** : un score global peut cacher un problème local, une culture mal reconnue pesant peu dans la moyenne.
+
+**Comparer à données égales.** Un score ne vaut que pour les données sur lesquelles il a été mesuré. 0,9943 sur l'année 1 et 0,9961 sur l'année 2 ne disent pas quel modèle est le meilleur : les deux examens étaient différents.
+
+**Lignes jamais vues.** Pour départager deux modèles, il faut les noter sur les mêmes lignes, qu'**aucun des deux** n'a apprises. Un modèle noté sur ses propres lignes d'entraînement paraît meilleur qu'il n'est : une forêt aléatoire les connaît presque par cœur.
+
+**Prédictions hors pli (*out-of-fold*).** En validation croisée, chaque ligne est prédite par le modèle du pli qui l'a mise de côté, donc par un modèle entraîné sans elle (`cross_val_predict`). On obtient une prédiction « jamais vue » pour chaque ligne d'entraînement, sans toucher au jeu de test.
+
+**Réentraîner n'est pas automatiser.** Ici, un humain déclenche et vérifie chaque étape. Faut-il aller plus loin ? C'est la discussion de fin d'étape.
+
+### Prérequis
+
+- L'étape 16 faite : champion entraîné sur des données enregistrées par DVC, année 1 dans le cache DVC, MLflow joignable.
+- Les étapes 12 à 14 faites pour la mise en service : MLflow sur le serveur, joint par le tunnel, et données dans Garage.
+
+Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel, et `docker compose restart api` sur le poste.
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-17
+uv sync                  # nouvelle commande : evaluate
+```
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `src/crop_recommendation_tp/evaluate.py` | nouveau : la commande `evaluate`, le champion noté sur les nouvelles données |
+| `src/crop_recommendation_tp/promote.py` | nouvelle règle quand les données du candidat diffèrent de celles du champion |
+| `config/config.yaml` | seuils de l'adéquation, dans `evaluation` |
+| `pyproject.toml` | commande `evaluate` |
+| `tests/test_evaluate.py` | nouveau : 5 tests |
+| `tests/test_promote.py` | 3 nouveaux tests, avec de vrais modèles entraînés sur des parcelles fabriquées |
+
+Rien ne change sur le serveur.
+
+### Lecture du code : `evaluate.py`
+
+```python
+    df = load_dataset(config)
+    model = mlflow.pyfunc.load_model(f"models:/{champion.name}/{champion.version}")
+    y_pred = model.predict(df[get_features(config)].astype("float64"))
+    accuracy, by_crop = score_by_crop(df[config["dataset"]["target"]], y_pred)
+```
+
+- Le champion du registre, tel qu'il est en service, prédit chaque parcelle de l'année 2. On compare à la culture qui a réussi : c'est ce que `drift` ne pouvait pas faire.
+- `score_by_crop` donne l'exactitude globale, et celle de chaque culture, de la moins bien trouvée à la mieux trouvée.
+
+```yaml
+evaluation:
+    min_accuracy: 0.95
+    min_crop_accuracy: 0.9
+```
+
+```python
+def is_adequate(accuracy, by_crop, rules):
+    return (
+        accuracy >= rules["min_accuracy"]
+        and by_crop["exactitude"].min() >= rules["min_crop_accuracy"]
+    )
+```
+
+Le modèle est adapté si l'exactitude globale atteint 95 % **et** si aucune culture ne descend sous 90 %. Les seuils sont un choix, pas une vérité : ils disent quelle erreur on accepte. Comme `drift`, `evaluate` se termine avec le code 1 si le modèle est inadapté.
+
+### Lecture du code : `promote.py`
+
+```python
+        candidate_md5 = get_data_md5(client, run_id)
+        champion_md5 = get_data_md5(client, champion.run_id)
+        if candidate_md5 != champion_md5:
+```
+
+Mêmes données : la règle de l'étape 8 ne change pas. Données différentes : les deux modèles sont comparés autrement.
+
+```python
+    X, y, run_config = get_training_rows(client, run_id)
+    X_seen, y_seen, _ = get_training_rows(client, champion.run_id)
+    seen = pd.MultiIndex.from_frame(X_seen.assign(**{target: y_seen}))
+    unseen = ~pd.MultiIndex.from_frame(X.assign(**{target: y})).isin(seen)
+```
+
+- `get_training_rows` (étape 16) relit les données de chaque run dans le cache DVC et refait son découpage.
+- `MultiIndex.from_frame` transforme chaque ligne (7 mesures et la culture) en une clé ; `isin` dit si elle figure parmi les lignes d'entraînement du champion.
+- Une ligne déjà vue a les mêmes mesures **et** la même réponse. Une parcelle passée du riz au maïs est donc une ligne nouvelle : c'est précisément sur elle que le champion doit être jugé.
+
+```python
+    candidate_pred = cross_val_predict(
+        build_model(run_config), X, y, cv=build_cv(run_config)
+    )[unseen]
+    model = mlflow.pyfunc.load_model(f"models:/{champion.name}/{champion.version}")
+    champion_pred = np.asarray(model.predict(X[unseen].astype("float64")))
+```
+
+- Le candidat : prédictions hors pli, avec ses propres réglages et les mêmes plis que `train` (`build_cv`, étape 3).
+- Le champion : le modèle du registre, tel qu'il est en service. Il n'a jamais vu ces lignes, il les prédit directement.
+- Le jeu de test n'est pas utilisé : il ne sert jamais à choisir (étape 0).
+
+```python
+    crops = sorted(y_true.unique())
+    return (
+        float(f1_score(y_true, candidate_pred, labels=crops, average="macro")),
+        float(f1_score(y_true, champion_pred, labels=crops, average="macro")),
+        ...
+```
+
+La moyenne porte sur les cultures présentes dans ces lignes. Sans `labels`, une culture absente, prédite une seule fois par erreur, compterait pour un F1 de 0 et pèserait autant qu'une culture entière.
+
+### La règle de promotion, complétée
+
+| Situation | Résultat |
+| --- | --- |
+| Mêmes données (`data_md5` identiques) | règle de l'étape 8 : scores de validation croisée |
+| Données différentes, toutes deux enregistrées par DVC | scores sur les lignes que le champion n'a jamais vues ; promotion si le candidat fait strictement mieux |
+| Anciennes données absentes du cache DVC | aucune promotion ; message : `dvc fetch --all-commits` |
+| Données différentes, l'une non enregistrée par DVC (`-modified`) | règle de l'étape 8, avec un avertissement : la comparaison est sans garantie |
+
+### Manipulations
+
+**1. Mettre à jour le `main` de votre fork**, ouvrir les tunnels et régler `MLFLOW_TRACKING_URI`, comme à l'étape 16 (manipulations 1 et 2).
+
+**2. Noter la réponse actuelle**, pour la parcelle de la diapo 14 :
+
+```bash
+curl -X POST https://<votre domaine>/predict -H "Content-Type: application/json" \
+     -d '{"N": 90, "P": 42, "K": 43, "temperature": 20.9, "humidity": 82.0, "ph": 6.5, "rainfall": 202.9}'
+# → {"culture":"rice","version":"…"}
+```
+
+**3. L'année `cultures`** : la dérive, puis l'adéquation.
+
+```bash
+uv run new-year --scenario cultures
+uv run drift          # → Pas de dérive détectée
+uv run evaluate
+```
+
+```text
+Champion (version 1) sur les 2200 nouvelles parcelles :
+  exactitude globale : 98.0% (sur son jeu de test : 99.5%)
+  cultures les moins bien trouvées :
+    maize        69.9% (143 parcelles)
+    blackgram    99.0% (100 parcelles)
+    apple        100.0% (100 parcelles)
+Modèle inadapté aux nouvelles données (seuils : 95% au global, 90% par culture).
+```
+
+98 % au global : rien d'alarmant, à première vue. Mais 43 des 143 parcelles de maïs sont prises pour du riz.
+
+**4. Remplir le tableau** avec les trois autres années (`new-year`, puis `drift` et `evaluate`) :
+
+| Année 2 | Dérive (`drift`) | Exactitude globale | Culture la moins bien trouvée | Adéquation (`evaluate`) |
+| --- | --- | --- | --- | --- |
+| `normale` | aucune | 99,8 % | rice, 98 % | adapté |
+| `chaude` | `temperature` | 99,7 % | rice, 96 % | adapté |
+| `seche` | `rainfall` | 92,3 % | blackgram, 0 % | inadapté |
+| `cultures` | aucune | 98,0 % | maize, 69,9 % | inadapté |
+
+Chaque année tombe dans une case différente du tableau de l'étape 16. Puis revenez à l'année `cultures` : `uv run new-year --scenario cultures`.
+
+**5. Garder l'année 2 et la versionner** :
+
+```bash
+uv run dvc add data/raw/crop_recommendation.csv
+git diff data/raw/crop_recommendation.csv.dvc       # → md5 : 5e743dd4… devient 30173a13…
+uv run dvc push                                     # nouvelle version dans Garage
+git add data/raw/crop_recommendation.csv.dvc
+git commit -m "Données : récoltes de l'année 2"
+```
+
+Le commit **avant** l'entraînement : le run portera un `git_commit` sans `-dirty`, qui désigne exactement ces données.
+
+**6. Réentraîner et promouvoir** :
+
+```bash
+uv run train
+uv run promote
+```
+
+Résultat attendu, avec le champion des étapes précédentes :
+
+```text
+Nouvelles données (5e743dd4… → 30173a13…) : comparaison sur les lignes que le champion n'a jamais vues.
+195 lignes : candidat 0.9933, champion 0.8953.
+Version N promue champion (score 0.9933).
+```
+
+Puis `uv run evaluate` → « Le fichier de données est celui qui a entraîné le champion : rien de nouveau. »
+
+**7. Mettre en service** :
+
+```bash
+git push
+```
+
+La CI déploie (étape 13). Le redémarrage de l'API lui fait charger le nouveau champion. Sans attendre la CI : `docker compose restart api` sur le serveur, dans `/opt/apps/crop`.
+
+Puis la requête de la manipulation 2 :
+
+```text
+{"culture":"maize","version":"N"}
+```
+
+**8. Observer dans MLflow** (<http://127.0.0.1:5002>) : les runs du nouveau champion et de l'ancien n'ont pas le même tag `data_md5`. L'année suivante, `drift` et `evaluate` compareront les nouvelles récoltes à l'année 2.
+
+**9. Facultatif : revenir en arrière.**
+
+```bash
+git revert --no-edit HEAD      # nouveau commit qui remet l'ancien fichier .dvc
+uv run dvc checkout            # le fichier de données suit
+git push
+```
+
+Dans MLflow, page du modèle `crop-recommendation`, remettez l'alias `champion` sur l'ancienne version, puis redémarrez l'API. On ne supprime rien : l'historique garde la trace de l'essai.
+
+**10. Tests** : `uv run pytest` → **67 passed**.
+
+### À observer
+
+- **Dérive et adéquation sont indépendantes.** L'année chaude dérive, et le modèle reste bon : il s'appuie peu sur la température. L'année `cultures` ne dérive pas, et le modèle se trompe. Une alerte de dérive ne veut pas dire que le modèle se trompe ; son absence ne veut pas dire qu'il a raison.
+- **Un score global peut cacher un problème local.** Année `cultures` : 98 % au global, 69,9 % pour le maïs. Année sèche : 92 % au global, 0 % pour le blackgram, que le modèle reconnaissait surtout à sa pluie.
+- **Ici, l'ancienne règle de `promote` aurait promu aussi**, par chance : le score de validation croisée du candidat (0,9961, sur l'année 2) dépasse celui du champion (0,9943, sur l'année 1). Avec des données plus difficiles, le candidat aurait pu afficher un score plus bas tout en étant le seul à connaître la nouvelle réalité. Le test `test_new_data_promotes_candidate_despite_lower_cv_score` reproduit ce cas.
+- **Où le champion se trompe** : sur les 195 lignes, il prédit du riz pour les 33 parcelles devenues du maïs. Le candidat en manque 7, prédites en jute, une culture voisine du riz.
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `evaluate` : `program not found` | environnement non mis à jour | `uv sync` |
+| `Données … absentes du cache DVC` | anciennes données jamais téléchargées sur ce poste | `uv run dvc fetch --all-commits` (tunnel vers Garage ouvert), puis `uv run promote` |
+| `Données du candidat ou du champion non enregistrées par DVC` | `train` lancé avant `dvc add` : `data_md5` finit par `-modified` | `uv run dvc add …`, commit, puis `uv run train` et `uv run promote` |
+| L'API répond encore `rice` | API pas redémarrée depuis la promotion, ou `git push` fait **avant** `promote` | `docker compose restart api` sur le serveur |
+| Un collègue ne trouve pas l'année 2 (`dvc pull` : `missing`) | `dvc push` oublié | `uv run dvc push` |
+
+### Limites, à discuter : faut-il automatiser le réentraînement ?
+
+Le réentraînement pourrait tourner seul : à chaque nouvelle version des données, un programme lancerait `drift` et `evaluate`, entraînerait, comparerait, promouvrait et redémarrerait l'API. On parle d'**entraînement continu** (*continuous training*). Ce dépôt ne le fait pas, volontairement.
+
+**Quand c'est utile.** Les bonnes réponses arrivent en continu et en volume (fraude bancaire, publicité, recommandation de produits) ; le monde change vite ; un modèle d'une semaine est déjà dépassé.
+
+**Ici, ce n'est pas le cas.** La vérité terrain arrive une fois par an et passe de toute façon par un humain, qui la vérifie et la versionne. Automatiser économiserait quelques commandes par an.
+
+**Ce que coûterait l'automatisation :**
+
+- l'entraînement sur le serveur, avec ses besoins en mémoire, et une image de plus à maintenir ;
+- une promotion sans regard humain : il faut des garde-fous (score minimal, retour arrière si l'API ne répond plus, alerte en cas d'échec) ;
+- une chaîne de plus à surveiller, et à déboguer quand elle s'arrête en pleine nuit.
+
+Même quand l'entraînement est automatique, beaucoup d'équipes gardent une **validation humaine avant la promotion**. Automatiser se justifie par la fréquence et le volume, pas par principe.
+
+Autres limites de cette étape :
+
+- **Les mêmes parcelles, d'une année à l'autre.** Le champion a appris la plupart des parcelles de l'année 1 : `evaluate` le note sur des parcelles qu'il connaît, légèrement changées. Son score est optimiste ; avec de vraies nouvelles parcelles, il serait plus bas.
+- **Peu de lignes pour départager** : 195, et 11 cultures seulement. Pour certaines cultures, le score repose sur une dizaine de parcelles.
+- **L'année 2 remplace l'année 1.** Avec plusieurs années, il faudrait choisir quelles données garder (toutes ? les plus récentes ?), car la réalité d'il y a dix ans n'est peut-être plus celle d'aujourd'hui.
+
+### Questions de compréhension
+
+<details>
+<summary>1. L'année chaude déclenche une dérive. Faut-il réentraîner ?</summary>
+
+Pas forcément : `evaluate` montre que le modèle reste bon (99,7 %). La dérive dit que le modèle sort de son domaine connu, pas qu'il se trompe. On surveille ; on réentraînera si l'adéquation baisse.
+</details>
+
+<details>
+<summary>2. L'année <code>cultures</code> a 98 % d'exactitude. Pourquoi la juger inadaptée ?</summary>
+
+Parce que 30 % des parcelles de maïs sont prises pour du riz. Les 43 parcelles concernées pèsent peu dans 2 200 : le score global les cache. Pour l'agriculteur qui sème du riz là où il échoue, l'erreur est entière.
+</details>
+
+<details>
+<summary>3. Pourquoi ne peut-on plus comparer les scores de validation croisée quand les données changent ?</summary>
+
+Chaque score est mesuré sur ses propres données. Si les nouvelles données sont plus difficiles, un meilleur modèle peut afficher un score plus bas. Les deux scores répondent à deux questions différentes.
+</details>
+
+<details>
+<summary>4. Pourquoi retirer les lignes que le champion a déjà vues ?</summary>
+
+Il les a apprises, presque par cœur pour une forêt aléatoire : il les prédirait sans erreur, ce qui ne dit rien de ses prédictions sur de nouvelles parcelles. Il serait avantagé.
+</details>
+
+<details>
+<summary>5. Pourquoi ne pas comparer les deux modèles sur le jeu de test des nouvelles données ?</summary>
+
+Le jeu de test ne sert jamais à choisir (étape 0) : s'il départageait les modèles, son score ne mesurerait plus la performance sur des données inconnues. Les prédictions hors pli donnent une comparaison juste sans y toucher.
+</details>
+
+<details>
+<summary>6. Pourquoi faire « dvc push » avant de mettre en service ?</summary>
+
+Le nouveau champion désigne ses données par leur empreinte. Sans `dvc push`, elles n'existent que sur votre poste : un collègue ne pourrait pas les retrouver, l'année suivante `drift` ne pourrait pas les relire ailleurs, et la sauvegarde de Garage (étape 14) n'en aurait pas de copie.
+</details>
+
+---
+
 ## Glossaire
 
 | Terme | Définition |
 | --- | --- |
 | Accuracy | part des prédictions correctes |
+| Adéquation du modèle | le modèle trouve-t-il encore les bonnes cultures sur de nouvelles données ? Exactitude globale et par culture (étape 17) |
 | Alerte | question posée en continu aux mesures ; elle est en attente, puis déclenchée (étape 15) |
 | Alias | étiquette mobile posée sur une version du registre (`champion`) |
 | API | interface qui permet à un programme d'en appeler un autre |
@@ -4226,6 +4549,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 | DVC | outil de versionnage des données |
 | Empreinte du serveur (SSH) | clé publique propre à un serveur SSH, vérifiée par le client (`known_hosts`) pour déjouer l'usurpation |
 | Empreinte md5 | identifiant calculé à partir du contenu d'un fichier |
+| Entraînement continu | réentraînement et promotion automatiques, à chaque nouvelle version des données (étape 17) |
 | Environnement virtuel | dossier `.venv` contenant Python et les bibliothèques du projet |
 | Étiquette d'image | nom d'une version d'une image Docker : `latest`, `etape-11`, `sha-<commit>` |
 | Étiquette Git (*tag*) | nom fixe donné à un commit |
@@ -4253,6 +4577,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 | Pli (*fold*) | une des parts du jeu d'entraînement en validation croisée |
 | Point d'accès (*endpoint*) | adresse d'un service S3 : `http://127.0.0.1:3900` à travers le tunnel |
 | Port lié à `127.0.0.1` | port publié par Docker sur la machine seulement, injoignable depuis Internet |
+| Prédictions hors pli (*out-of-fold*) | prédiction de chaque ligne d'entraînement par le modèle du pli qui l'a mise de côté (`cross_val_predict`, étape 17) |
 | Prometheus | base de données de mesures, qui vient les lire à intervalle régulier (étape 15) |
 | Promotion | désignation d'un nouveau champion |
 | Référence (dérive) | données auxquelles on compare les nouvelles : les lignes d'entraînement du champion |
@@ -4279,6 +4604,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 | Validation croisée | évaluation répétée sur plusieurs plis du jeu d'entraînement |
 | Variable (GitHub Actions) | réglage lisible du dépôt, lu par les workflows (`vars.NOM`) |
 | VPS | machine virtuelle louée, avec une adresse IP publique, administrée par SSH |
+| Vérité terrain | la bonne réponse, connue après coup : la culture qui a réussi |
 | Volume Docker | stockage qui survit aux conteneurs |
 | YAML | format texte lisible, utilisé pour la configuration |
 
@@ -4312,6 +4638,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 | `uv run dvc add <fichier>` | versionner un fichier de données |
 | `uv run dvc push` / `pull` | envoyer / récupérer les données |
 | `uv run dvc checkout --force` | restaurer les données décrites par l'étiquette |
+| `uv run dvc fetch --all-commits` | récupérer dans le cache toutes les versions des données de l'historique (étapes 16 et 17) |
 | `uv run dvc status -c` | comparer le cache du poste au stockage distant (étape 14) |
 | `uv run dvc remote modify --local stockage <réglage> <valeur>` | réglage propre au poste, hors de Git : identifiants S3 (étape 14) |
 
@@ -4328,6 +4655,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 | `uv run fastapi dev` | API en mode développement | 9 |
 | `uv run new-year --scenario <scénario>` | l'année suivante, simulée : remplace le fichier de données | 16 |
 | `uv run drift` | dérive : l'année 2 comparée aux données du champion | 16 |
+| `uv run evaluate` | adéquation : le champion noté sur l'année 2, globalement et par culture | 17 |
 
 ### Docker
 

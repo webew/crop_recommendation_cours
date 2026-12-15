@@ -21,6 +21,7 @@ tune = "crop_recommendation_tp.tune:main"
 promote = "crop_recommendation_tp.promote:main"
 new-year = "crop_recommendation_tp.new_year:main"
 drift = "crop_recommendation_tp.drift:main"
+evaluate = "crop_recommendation_tp.evaluate:main"
 
 [build-system]
 requires = ["uv_build>=0.11.29,<0.14.0"]
