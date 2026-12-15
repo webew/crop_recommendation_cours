@@ -31,8 +31,10 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
    - [Étape 13 : déploiement continu et sauvegardes](#étape-13--déploiement-continu-et-sauvegardes)
    - [Étape 14 : stockage objet (S3)](#étape-14--stockage-objet-s3)
    - [Étape 15 : surveillance du service](#étape-15--surveillance-du-service)
-8. [Glossaire](#glossaire)
-9. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
+8. Phase 4, l'année suivante
+   - [Étape 16 : l'année suivante, la dérive des données](#étape-16--lannée-suivante-la-dérive-des-données)
+9. [Glossaire](#glossaire)
+10. [Aide-mémoire des commandes](#aide-mémoire-des-commandes)
 
 ---
 
@@ -40,7 +42,7 @@ Projet support : recommander une culture agricole (22 classes) à partir de 7 me
 
 ### Organisation du dépôt
 
-Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-15`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
+Le dépôt contient **une étape par commit**. Chaque commit porte une **étiquette** (`etape-0`, `etape-1`, …, `etape-16`). Changer d'étiquette fait apparaître le projet tel qu'il était à cette étape : seuls les fichiers de l'étape sont présents.
 
 ### Méthode de travail conseillée
 
@@ -123,7 +125,7 @@ S'y ajoutent **MLflow**, qui garde la trace de chaque entraînement, et les **te
 - **GitHub** vérifie chaque modification (intégration continue, CI) et livre l'application (déploiement continu, CD).
 - **En production**, on sert le modèle, on le surveille et on réagit.
 
-Les phases 1 et 2 se font en local. La phase 3 publie l'image de l'application (étape 11), puis la déploie sur un serveur (étape 12), automatise ses mises en production et la sauvegarde (étape 13), range les données dans un stockage objet S3 (étape 14) et surveille le service (étape 15). L'année suivante (nouvelles données) est en cours de rédaction.
+Les phases 1 et 2 se font en local. La phase 3 publie l'image de l'application (étape 11), puis la déploie sur un serveur (étape 12), automatise ses mises en production et la sauvegarde (étape 13), range les données dans un stockage objet S3 (étape 14) et surveille le service (étape 15). La phase 4 reprend l'histoire un an plus tard : le groupement d'agriculteurs publie le fichier de l'année suivante. On mesure si les relevés ont changé (étape 16), puis si le modèle est toujours bon (étape 17, en cours de rédaction).
 
 ### Le cycle de vie d'un modèle
 
@@ -3862,6 +3864,343 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 
 ---
 
+## Étape 16 : l'année suivante, la dérive des données
+
+### Pourquoi cette étape
+
+Un groupement d'agriculteurs veut un outil qui indique la culture la mieux adaptée à une parcelle, à partir de relevés du sol et du climat.
+
+Chaque année, après les récoltes, le groupement publie un fichier : les relevés de chaque parcelle et la culture qui s'y est révélée la mieux adaptée. Le modèle en service a appris sur le fichier de l'année 1. Quand le fichier de l'année 2 arrive, on se pose deux questions :
+
+1. **Les mesures ont-elles changé ?** On compare les relevés de l'année 2 à ceux qui ont servi à l'entraînement : c'est la **dérive des données** (*data drift*, diapo 13). C'est cette étape.
+2. **Le modèle est-il toujours bon ?** On le teste sur les cultures de l'année 2. S'il reste au-dessus d'un seuil fixé à l'avance, on le garde. Sinon, on le réentraîne avec les nouvelles données. Ce contrôle détecte aussi le cas où les mesures n'ont pas changé mais la bonne culture, si (*concept drift*, diapo 14). C'est l'**adéquation du modèle** : l'étape 17.
+
+Les deux réponses ne vont pas toujours ensemble, et c'est tout l'intérêt de les séparer. Les quatre scénarios de `new-year` remplissent les quatre cases :
+
+| | Modèle toujours bon | Modèle inadapté |
+| --- | --- | --- |
+| **Les mesures n'ont pas changé** | année `normale` : on garde le modèle | année `cultures` : la bonne culture a changé, on réentraîne |
+| **Les mesures ont changé** | année `chaude` : le modèle tient bon, on le garde | année `seche` : la dérive casse le modèle, on réentraîne |
+
+L'année 2 ne s'ajoute pas à l'année 1 : elle la **remplace**, dans le même fichier. L'année 1 n'est pas perdue pour autant : DVC la garde sous son empreinte (étape 2), et le champion sait sur quelle version il a été entraîné (tag `data_md5`, étape 5).
+
+```text
+ ANNÉE 1                                         ANNÉE 2
+ crop_recommendation.csv, version 5e743dd4…      crop_recommendation.csv, nouvelle version
+        │ train, promote                                │
+        ▼                                               │
+ champion ── data_md5 = 5e743dd4… ──► cache DVC         │
+                                          │             │
+                                          ▼             ▼
+                                   uv run drift : 7 mesures comparées, une à une
+                                          │
+                                          ▼
+                              DÉRIVE ou pas ; rapport HTML
+```
+
+### Notions
+
+**Référence et données courantes.** La référence est ce que le modèle a appris : les 7 mesures de ses lignes d'entraînement (pas le jeu de test, ni la culture). Les données courantes sont les 7 mesures de l'année 2. On ne compare que les **mesures** : la dérive ne dit rien de la bonne réponse.
+
+**Test de Kolmogorov-Smirnov (KS).** Compare deux échantillons d'une même variable en mesurant le plus grand écart entre leurs courbes de fréquences cumulées. Il renvoie une **p-value**.
+
+**p-value.** Probabilité d'observer un écart au moins aussi grand si les deux échantillons venaient de la même distribution. Petite p-value (< 0,05) : l'écart est trop grand pour être dû au hasard, on conclut à une dérive.
+
+**Fausse alerte.** Avec un seuil de 0,05, un test sur deux échantillons de même origine conclut à tort à une dérive une fois sur vingt. Avec 7 variables testées, une fausse alerte de temps en temps est inévitable.
+
+**Evidently.** Bibliothèque de surveillance de modèles : elle applique le test à chaque variable et produit un rapport HTML.
+
+### Des récoltes simulées
+
+Il n'y a pas de vraies récoltes de l'année 2. La commande `new-year` les fabrique à partir de l'année 1, selon un scénario, et remplace le fichier de données. Dans la réalité, c'est le groupement d'agriculteurs qui le publie, après les récoltes.
+
+| Scénario | L'année 2 |
+| --- | --- |
+| `normale` | une année ordinaire : chaque mesure climatique varie un peu (1 % en moyenne) |
+| `chaude` | 2 °C de plus sur chaque parcelle |
+| `seche` | 30 % de pluie en moins |
+| `cultures` | les mêmes mesures, mais des restrictions d'eau d'irrigation ont fait échouer le riz sous 230 mm de pluie ; le maïs y a réussi (diapo 14) |
+
+Pour `chaude` et `seche`, la culture de chaque parcelle ne change pas. C'est une simplification : une année plus sèche ferait sans doute aussi changer la culture qui réussit. Seul `cultures` change la bonne réponse.
+
+### Prérequis
+
+- Le champion entraîné sur des données enregistrées par DVC (tag `data_md5` sans `-modified`). C'est le cas si `train` a été lancé avec un fichier conforme à son `.dvc`.
+- Les données de l'année 1 dans le cache DVC du poste (`uv run dvc pull`).
+- MLflow joignable : celui du serveur, par le tunnel (manipulation 2), ou celui de l'étape 10 sur le poste.
+
+### Passer à l'étape
+
+```bash
+git checkout -f etape-16
+uv sync
+uv run dvc pull
+```
+
+`uv sync` installe Evidently et passe pandas de la version 3 à la version 2 (voir « Fichiers »).
+
+### Fichiers
+
+| Fichier | Changement |
+| --- | --- |
+| `src/crop_recommendation_tp/new_year.py` | nouveau : commande `new-year`, l'année 2 simulée |
+| `src/crop_recommendation_tp/reference.py` | nouveau : retrouver les données d'un run dans le cache DVC |
+| `src/crop_recommendation_tp/drift.py` | nouveau : commande `drift`, l'année 2 comparée aux données du champion |
+| `config/config.yaml` | réglages de la dérive dans `monitoring` |
+| `pyproject.toml`, `uv.lock` | commandes `new-year` et `drift` ; groupe `monitoring` (Evidently) ; pandas 2 |
+| `Dockerfile.api` | `--no-default-groups` au lieu de `--no-dev` |
+| `.github/dependabot.yml` | pandas 3 ignoré (règle `ignore`) |
+| `.gitignore`, `.dockerignore` | `reports/` exclu |
+| `tests/test_new_year.py`, `tests/test_reference.py`, `tests/test_drift.py` | 18 nouveaux tests |
+
+**Pourquoi pandas 2.** La version actuelle d'Evidently (0.7) utilise une fonction interne de pandas supprimée dans pandas 3 : l'import échoue. On contraint donc pandas (`pandas>=2.3,<3`), et Dependabot ne propose plus pandas 3 (règle `ignore` de `.github/dependabot.yml`). C'est une situation courante : une bibliothèque en retard sur une autre impose sa contrainte au projet. `uv.lock` garantit que tout le monde a la même combinaison qui fonctionne.
+
+### Lecture : la configuration
+
+```yaml
+monitoring:
+    metrics_port: 8002
+    drift_report: reports/drift_report.html
+    drift_method: ks
+    drift_threshold: 0.05
+    drift_share: 0.1
+```
+
+- `drift_threshold` : une variable est en dérive si sa p-value est inférieure à 0,05.
+- `drift_share` : part des variables en dérive qui déclenche l'alerte. 1 variable sur 7 (14 %) dépasse 0,1 : une seule suffit.
+
+### Lecture du code : `new_year.py`
+
+```python
+def chaude(df, target, rng):
+    """Une année chaude : 2 °C de plus sur chaque parcelle."""
+    return df.assign(temperature=df["temperature"] + 2.0)
+
+
+def cultures(df, target, rng):
+    year = df.copy()
+    year.loc[(df[target] == "rice") & (df["rainfall"] < RAINFALL_LIMIT), target] = (
+        "maize"
+    )
+    return year
+```
+
+- Un scénario est une fonction : l'année 1 en entrée, l'année 2 en sortie. `df.copy()` et `assign` ne modifient pas l'année 1, ce qui rend les fonctions simples à tester.
+- `cultures` change 43 parcelles de culture, sans qu'aucune mesure ne bouge.
+
+```python
+    md5 = load_yaml(dataset["path"] + ".dvc")["outs"][0]["md5"]
+    year = simulate_year(read_data_version(md5), scenario, dataset["target"], schema)
+```
+
+- La commande part toujours de la version **enregistrée** dans le fichier `.dvc`, lue dans le cache DVC, et non du fichier en cours. Relancée avec un autre scénario, elle remplace l'année simulée au lieu de s'y ajouter : deux `chaude` de suite ne font pas +4 °C.
+- `simulate_year` ramène ensuite chaque mesure dans les bornes du schéma (une humidité de 100,4 % devient 100 %), puis `validate` (étape 1) vérifie le résultat avant de l'écrire.
+
+### Lecture du code : `reference.py`
+
+```python
+DVC_CACHE = ROOT / ".dvc" / "cache"
+
+
+def read_data_version(md5: str) -> pd.DataFrame:
+    path = DVC_CACHE / "files" / "md5" / md5[:2] / md5[2:]
+```
+
+Le cache DVC du poste range chaque version des données sous son empreinte, comme le bucket S3 (étape 14). À partir d'une empreinte, on relit la version exacte, même si le fichier de `data/raw/` a changé depuis.
+
+```python
+def get_training_rows(client, run_id):
+    run_config = mlflow.artifacts.load_dict(f"runs:/{run_id}/config.yaml")
+    df = read_data_version(get_data_md5(client, run_id))
+    X_train, _, y_train, _ = split_dataset(df, run_config)
+```
+
+Un run a enregistré ses données (tag `data_md5`) et sa configuration (artefact `config.yaml`, étape 5). Avec les deux, `split_dataset` (étape 3) refait exactement son découpage : on retrouve ses lignes d'entraînement.
+
+### Lecture du code : `drift.py`
+
+```python
+champion = get_champion(client, config)
+md5 = get_data_md5(client, champion.run_id)
+if get_data_version(config) == md5:
+    print(
+        "Le fichier de données est celui qui a entraîné le champion : rien de nouveau."
+    )
+    return
+reference, _, _ = get_training_rows(client, champion.run_id)
+current = load_dataset(config)[get_features(config)]
+```
+
+- La référence est l'année 1 **du champion**, celle du modèle en service, et non le fichier de `data/raw/` : lui contient déjà l'année 2.
+- Les données courantes passent par `load_dataset` : elles sont validées par le schéma avant d'être comparées.
+
+```python
+report = Report([DataDriftPreset(method="ks", threshold=0.05, drift_share=0.1)])
+snapshot = report.run(current_data=current, reference_data=reference)
+```
+
+- `DataDriftPreset` applique le test à chaque variable. Les valeurs viennent de la configuration.
+- `snapshot.save_html(...)` écrit le rapport ; `snapshot.dict()` donne les mêmes résultats sous forme de dictionnaire, lus par `summarize`.
+
+```python
+if resume["derive"]:
+    print(
+        "Dérive détectée : les nouvelles parcelles ne ressemblent plus à celles du champion."
+    )
+    sys.exit(1)
+```
+
+**Code de sortie 1** en cas de dérive. Un programme qui lance `drift` (une CI, une tâche planifiée) sait ainsi, sans lire le texte, qu'il faut alerter.
+
+### Lecture : Evidently hors de l'image de l'API
+
+```toml
+[dependency-groups]
+monitoring = ["evidently>=0.7.23"]
+
+[tool.uv]
+default-groups = ["dev", "monitoring"]
+```
+
+```dockerfile
+RUN uv sync --locked --no-default-groups --no-install-project
+```
+
+- `uv sync` installe les groupes par défaut : `dev` et `monitoring`. Sur le poste et en CI, `drift` et ses tests fonctionnent.
+- L'API n'a pas besoin d'Evidently. `--no-dev` n'exclurait que le groupe `dev` ; `--no-default-groups` les exclut tous. L'image reste légère, et une bibliothèque de moins dans l'API, c'est une source de failles de moins.
+
+### Manipulations
+
+**1. Mettre à jour le `main` de votre fork** (poste) :
+
+```bash
+git checkout main
+git pull https://github.com/webew/crop_recommendation_cours.git main
+git push
+uv sync
+```
+
+La CI déploie la nouvelle image de l'API (étape 13) : seules ses dépendances changent.
+
+**2. Ouvrir les tunnels** vers MLflow et Garage (poste, terminal laissé ouvert) :
+
+```bash
+ssh -N -L 5002:127.0.0.1:5001 -L 3900:127.0.0.1:3900 <serveur>
+```
+
+Dans un second terminal, à la racine du dépôt :
+
+```bash
+export MLFLOW_TRACKING_URI=http://127.0.0.1:5002   # PowerShell : $env:MLFLOW_TRACKING_URI = "http://127.0.0.1:5002"
+uv run dvc pull                                     # l'année 1, dans le cache DVC
+```
+
+Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel ni variable.
+
+**3. Avant l'année 2** :
+
+```bash
+uv run drift
+# → Le fichier de données est celui qui a entraîné le champion : rien de nouveau.
+```
+
+**4. Une année chaude** :
+
+```bash
+uv run new-year --scenario chaude
+# → Année suivante, scénario « chaude » : 2 °C de plus.
+# → data/raw/crop_recommendation.csv réécrit à partir de la version 5e743dd4… (2200 parcelles).
+uv run dvc status                  # → modified: data/raw/crop_recommendation.csv
+uv run drift
+```
+
+```text
+2200 nouvelles parcelles comparées aux 1760 parcelles qui ont entraîné le champion (version 1, données 5e743dd4…).
+  N            p-value 1        (seuil 0.05) : ok
+  P            p-value 1        (seuil 0.05) : ok
+  K            p-value 1        (seuil 0.05) : ok
+  temperature  p-value 5.16e-34 (seuil 0.05) : DÉRIVE
+  humidity     p-value 1        (seuil 0.05) : ok
+  ph           p-value 1        (seuil 0.05) : ok
+  rainfall     p-value 1        (seuil 0.05) : ok
+Variables en dérive : 14%. Rapport : reports/drift_report.html
+Dérive détectée : les nouvelles parcelles ne ressemblent plus à celles du champion.
+```
+
+Ouvrez `reports/drift_report.html` dans un navigateur : l'histogramme de chaque variable, l'année 1 et l'année 2 superposées. Celui de `temperature` est décalé de 2 °C.
+
+**5. Les autres années** : même chose avec `normale`, `seche` et `cultures`. Résultats attendus :
+
+| Scénario | Variables en dérive | Code de sortie |
+| --- | --- | --- |
+| `normale` | aucune | 0 |
+| `chaude` | `temperature` (p-value ≈ 5e-34) | 1 |
+| `seche` | `rainfall` (p-value ≈ 7e-91) | 1 |
+| `cultures` | aucune | 0 |
+
+Le code de sortie s'affiche avec `echo $?` (PowerShell : `$LASTEXITCODE`), juste après `uv run drift`.
+
+**6. Revenir à l'année 1** :
+
+```bash
+uv run dvc checkout --force        # le fichier redevient celui que décrit le .dvc
+uv run dvc status                  # → Data and pipelines are up to date.
+```
+
+Ne faites pas `dvc add` à cette étape : faut-il garder l'année 2, et réentraîner ? C'est la décision de l'étape 17.
+
+**7. Tests** : `uv run pytest` → **59 passed**.
+
+### À observer
+
+- **`drift` ne dit pas si le modèle se trompe.** L'année chaude et l'année sèche sont toutes les deux en dérive, avec le même verdict. Le modèle les traite-t-il aussi bien l'une que l'autre ? `drift` ne regarde que les mesures : il ne peut pas répondre. C'est la question de l'étape 17.
+- **Le concept drift est invisible.** Année `cultures` : aucune alerte, alors que le riz a échoué sur 43 parcelles. Les mesures n'ont pas changé, seule la bonne réponse a changé (diapo 14). Seules les récoltes le révèlent.
+- **Des p-values de 1** pour les variables inchangées : ce sont les mêmes parcelles, avec les mêmes mesures. Avec de vraies nouvelles parcelles, elles seraient plus basses, sans descendre sous 0,05 en temps normal.
+
+### Pièges fréquents
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `ImportError: cannot import name 'infer_dtype_from_object'` | pandas 3 installé avec Evidently 0.7 | `uv sync` (le verrou impose pandas 2) |
+| `Données … absentes du cache DVC` | l'année 1 jamais téléchargée sur ce poste | `uv run dvc pull` (tunnel vers Garage ouvert) ; pour une version plus ancienne : `uv run dvc fetch --all-commits` |
+| `Données du champion non enregistrées par DVC` | le champion a été entraîné sur un fichier modifié (`data_md5` finit par `-modified`) | remettre le fichier (`uv run dvc checkout --force`), puis `uv run train` et `uv run promote` |
+| `Connection refused` sur le port 5002 | tunnel fermé | manipulation 2 |
+| `drift` compare toujours la même année | `new-year` relancé : il repart de l'année 1 à chaque fois | c'est voulu : le dernier scénario lancé remplace le précédent |
+
+### Limites, à discuter
+
+- **Les mêmes parcelles, d'une année à l'autre.** La simulation garde les 2 200 parcelles et déplace leurs mesures. De vraies récoltes viendraient d'autres parcelles, en nombre différent.
+- **Un seuil, sept tests.** Le seuil de 0,05 est une convention. Plus bas, on rate des dérives ; plus haut, les fausses alertes se multiplient.
+- **La dérive arrive tard.** On la mesure ici après la récolte, une fois par an. On pourrait la mesurer plus tôt, sur les demandes reçues par l'API pendant les semis, mais sans la bonne réponse : cela ne dispenserait pas d'attendre les récoltes.
+
+### Questions de compréhension
+
+<details>
+<summary>1. Pourquoi comparer l'année 2 aux lignes d'entraînement du champion, et pas à tout le fichier de l'année 1 ?</summary>
+
+La référence décrit ce que le modèle a appris. Le jeu de test de l'année 1 n'a pas servi à l'entraînement : ce n'est pas lui qui délimite le domaine connu du modèle.
+</details>
+
+<details>
+<summary>2. Le fichier de <code>data/raw/</code> contient l'année 2. Comment <code>drift</code> retrouve-t-il l'année 1 ?</summary>
+
+Par le champion : son tag `data_md5` donne l'empreinte de ses données, et le cache DVC range chaque version sous son empreinte. Sa configuration (`config.yaml`, dans ses artefacts) permet de refaire son découpage.
+</details>
+
+<details>
+<summary>3. Pourquoi <code>drift</code> se termine-t-il avec un code de sortie 1 en cas de dérive ?</summary>
+
+Pour être utilisable par un autre programme : une tâche planifiée ou une CI teste le code de sortie, sans lire le texte, et déclenche une alerte. Par convention, 0 signifie « tout va bien ».
+</details>
+
+<details>
+<summary>4. L'année <code>cultures</code> ne déclenche aucune alerte. Evidently est-il en défaut ?</summary>
+
+Non : il compare les mesures, et elles n'ont pas changé. Le concept drift change la relation entre les mesures et la bonne réponse ; il ne se voit qu'avec la bonne réponse. C'est l'objet de l'étape 17.
+</details>
+
+---
+
 ## Glossaire
 
 | Terme | Définition |
@@ -3890,9 +4229,11 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 | Environnement virtuel | dossier `.venv` contenant Python et les bibliothèques du projet |
 | Étiquette d'image | nom d'une version d'une image Docker : `latest`, `etape-11`, `sha-<commit>` |
 | Étiquette Git (*tag*) | nom fixe donné à un commit |
+| Evidently | bibliothèque de surveillance de modèles : tests de dérive, rapports |
 | Expérience MLflow | groupe de runs comparables |
 | Exportateur (*exporter*) | programme qui publie les mesures d'un système qui ne sait pas le faire, comme node-exporter (étape 15) |
 | F1 macro | moyenne des scores F1 de chaque classe |
+| Fausse alerte | dérive signalée par le hasard, sans changement réel |
 | Fixture | fonction pytest qui prépare ce dont un test a besoin |
 | `GITHUB_TOKEN` | jeton temporaire fourni par GitHub à chaque exécution de la CI |
 | Grafana | interface web qui affiche les mesures dans des tableaux de bord (étape 15) |
@@ -3902,16 +4243,19 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 | Image Docker | environnement logiciel figé, décrit par un `Dockerfile` |
 | Jeu de test | données mises de côté, utilisées une seule fois à la fin |
 | Mesure (*metric*) | nombre qui décrit un service en marche, avec un nom et des étiquettes (étape 15) |
+| Kolmogorov-Smirnov (test) | test qui compare deux échantillons d'une variable ; renvoie une p-value |
 | Métrique | résultat chiffré enregistré dans un run |
 | Middleware | code qui s'exécute avant et après chaque requête de l'API (étape 15) |
 | Minuteur systemd (*timer*) | lancement d'un service à heure fixe, avec journal et rattrapage après un arrêt |
 | MLOps | pratiques qui rendent un projet de ML reproductible, traçable, vérifié et déployable |
 | Paramètre (MLflow) | réglage d'entrée enregistré dans un run |
+| p-value | probabilité d'un écart au moins aussi grand si rien n'a changé ; petite p-value : dérive |
 | Pli (*fold*) | une des parts du jeu d'entraînement en validation croisée |
 | Point d'accès (*endpoint*) | adresse d'un service S3 : `http://127.0.0.1:3900` à travers le tunnel |
 | Port lié à `127.0.0.1` | port publié par Docker sur la machine seulement, injoignable depuis Internet |
 | Prometheus | base de données de mesures, qui vient les lire à intervalle régulier (étape 15) |
 | Promotion | désignation d'un nouveau champion |
+| Référence (dérive) | données auxquelles on compare les nouvelles : les lignes d'entraînement du champion |
 | Registre d'images | serveur qui stocke et distribue des images Docker : `ghcr.io`, Docker Hub |
 | Registre de modèles | catalogue des versions de modèles retenues |
 | Réseau Docker | réseau virtuel qui relie des conteneurs ; chacun y est joignable par son nom ; Compose en crée un par projet |
@@ -3982,6 +4326,8 @@ On n'en sait rien. La surveillance du service dit que le programme fonctionne, p
 | `uv run train` | entraînement d'un candidat | 5 |
 | `uv run promote` | promotion du meilleur modèle | 8 |
 | `uv run fastapi dev` | API en mode développement | 9 |
+| `uv run new-year --scenario <scénario>` | l'année suivante, simulée : remplace le fichier de données | 16 |
+| `uv run drift` | dérive : l'année 2 comparée aux données du champion | 16 |
 
 ### Docker
 

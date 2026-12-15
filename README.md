@@ -42,6 +42,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-13` | Déploiement continu et sauvegardes | chaque push sur `main` déployé par la CI, retour arrière automatique ; sauvegarde quotidienne de MLflow et restauration | |
 | `etape-14` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
 | `etape-15` | Surveillance du service | mesures de l'API ; `deploy/surveillance/` : Prometheus, Grafana et node-exporter, tableau de bord et cinq alertes testées | |
+| `etape-16` | L'année suivante : la dérive des données | `uv run new-year` (récoltes de l'année 2, simulées) ; `uv run drift` (Evidently : l'année 2 comparée aux données du champion, retrouvées dans le cache DVC) | |
 
 ## Contenu
 
@@ -59,6 +60,9 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/promote.py` | Commande `promote` : choix du modèle champion |
 | `src/crop_recommendation_tp/api.py` | API de prédiction, qui sert le modèle champion |
 | `src/crop_recommendation_tp/metrics.py` | Mesures de l'API, publiées sur le port 8002 pour Prometheus |
+| `src/crop_recommendation_tp/new_year.py` | Commande `new-year` : les récoltes de l'année suivante, simulées selon un scénario |
+| `src/crop_recommendation_tp/reference.py` | Les données d'un run, retrouvées dans le cache DVC par leur empreinte |
+| `src/crop_recommendation_tp/drift.py` | Commande `drift` : compare les données aux lignes d'entraînement du champion (Evidently) |
 | `data/raw/crop_recommendation.csv.dvc` | Étiquette DVC des données : empreinte md5 et taille |
 | `data/raw/crop_recommendation.csv` | Données (2 200 parcelles), gérées par DVC et ignorées par Git |
 | `.dvc/config` | Configuration de DVC : stockage S3 par défaut (`stockage`) ; identifiants dans `.dvc/config.local`, ignoré par Git |
@@ -261,6 +265,29 @@ curl http://127.0.0.1:8002/metrics     # avec l'API lancée par uv run fastapi d
 ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 <serveur>     # Grafana et Prometheus du serveur
 ```
 
+## L'année suivante : la dérive des données
+
+`uv run new-year --scenario <scénario>` remplace le fichier de données par les récoltes simulées de l'année 2, à partir de la version enregistrée dans le `.dvc`. `uv run drift` compare ses 7 mesures aux lignes qui ont entraîné le champion (son tag `data_md5`, lu dans le cache DVC), variable par variable (test de Kolmogorov-Smirnov, avec Evidently). Il écrit un rapport HTML et se termine avec le code 1 en cas de dérive.
+
+```bash
+uv run new-year --scenario chaude      # 2 °C de plus
+uv run drift                           # → temperature : DÉRIVE
+uv run dvc checkout --force            # revenir à la version enregistrée
+```
+
+| Scénario | L'année 2 | Résultat de `uv run drift` |
+| --- | --- | --- |
+| `normale` | les mesures varient un peu | pas de dérive |
+| `chaude` | température + 2 °C | dérive de `temperature` |
+| `seche` | pluie − 30 % | dérive de `rainfall` |
+| `cultures` | mêmes mesures, le riz échoue sous 230 mm de pluie (maïs) | pas de dérive : le concept drift ne se voit pas dans les mesures |
+
+- MLflow doit être joignable (le champion) et l'année 1 dans le cache DVC (`uv run dvc pull`).
+- Rapport : `reports/drift_report.html`, à ouvrir dans un navigateur.
+- Réglages dans `config/config.yaml`, rubrique `monitoring` : test, seuil de p-value, part de variables en dérive qui déclenche l'alerte.
+- Evidently est dans le groupe de dépendances `monitoring`, installé par `uv sync` mais absent de l'image de l'API (`--no-default-groups`).
+- Evidently 0.7 ne fonctionne pas avec pandas 3 : le projet utilise pandas 2 (`pandas>=2.3,<3`).
+
 ## Tests et qualité du code
 
 ```bash
@@ -277,6 +304,9 @@ uv run ruff format --check .  # mise en forme
 | `tests/test_promote.py` | 11 | Règle de promotion, dans tous les cas du tableau ci-dessus |
 | `tests/test_api.py` | 12 | Routes `/health` et `/predict`, erreurs 422, comptage des requêtes, démarrage sans champion |
 | `tests/test_metrics.py` | 4 | Mesures publiées pour Prometheus : lecture, séries à 0 dès le démarrage, port réglable |
+| `tests/test_new_year.py` | 12 | Scénarios de l'année 2 : seule la mesure visée change, bornes du schéma, année 1 intacte, pas de cumul |
+| `tests/test_reference.py` | 3 | Version des données relue dans le cache DVC, absente du cache, empreinte enregistrée ou non |
+| `tests/test_drift.py` | 3 | Pas de dérive sur des données de même origine, dérive d'une seule variable, aucun champion |
 
 Les tests utilisent de petits tableaux fabriqués et une base MLflow SQLite temporaire (fixture `config` de `tests/conftest.py`) : ils s'exécutent sans les données, sans Docker et sans serveur MLflow.
 
@@ -326,7 +356,7 @@ Après un push sur `main`, le job `deploy` se connecte au serveur par SSH et y l
 
 ### Dependabot
 
-`.github/dependabot.yml` demande à GitHub de vérifier chaque semaine les versions des bibliothèques Python (`uv.lock`), des images Docker et, chaque mois, des actions de la CI. Chaque mise à jour arrive en pull request, que la CI teste : on fusionne si elle est verte. Les mises à jour mineures et correctives de Python sont regroupées dans une seule PR. Liste des PR : onglet *Pull requests*, ou `gh pr list --author app/dependabot`.
+`.github/dependabot.yml` demande à GitHub de vérifier chaque semaine les versions des bibliothèques Python (`uv.lock`), des images Docker et, chaque mois, des actions de la CI. Chaque mise à jour arrive en pull request, que la CI teste : on fusionne si elle est verte. Les mises à jour mineures et correctives de Python sont regroupées dans une seule PR, et pandas 3 est ignoré tant qu'Evidently ne le prend pas en charge. Liste des PR : onglet *Pull requests*, ou `gh pr list --author app/dependabot`.
 
 ## Résolution de problèmes
 

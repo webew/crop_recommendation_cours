@@ -12,6 +12,10 @@ mlflow:
     champion_alias: champion
 monitoring:
     metrics_port: 8002 # mesures de l'API, lues par Prometheus ; jamais publié sur Internet
+    drift_report: reports/drift_report.html
+    drift_method: ks # test de Kolmogorov-Smirnov, variable par variable
+    drift_threshold: 0.05 # dérive si la p-value est inférieure
+    drift_share: 0.1 # part de variables en dérive qui déclenche l'alerte : 1 sur 7 suffit
 model:
     params:
         n_estimators: 200
