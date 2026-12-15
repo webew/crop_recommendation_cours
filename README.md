@@ -43,6 +43,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-14` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
 | `etape-15` | Surveillance du service | mesures de l'API ; `deploy/surveillance/` : Prometheus, Grafana et node-exporter, tableau de bord et cinq alertes testées | |
 | `etape-16` | L'année suivante : la dérive des données | `uv run new-year` (récoltes de l'année 2, simulées) ; `uv run drift` (Evidently : l'année 2 comparée aux données du champion, retrouvées dans le cache DVC) | |
+| `etape-17` | L'année suivante : adéquation et réentraînement | `uv run evaluate` (le champion noté sur l'année 2, globalement et par culture) ; `promote` compare les modèles à données égales quand les données ont changé | |
 
 ## Contenu
 
@@ -62,6 +63,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/metrics.py` | Mesures de l'API, publiées sur le port 8002 pour Prometheus |
 | `src/crop_recommendation_tp/new_year.py` | Commande `new-year` : les récoltes de l'année suivante, simulées selon un scénario |
 | `src/crop_recommendation_tp/reference.py` | Les données d'un run, retrouvées dans le cache DVC par leur empreinte |
+| `src/crop_recommendation_tp/evaluate.py` | Commande `evaluate` : le champion noté sur les nouvelles données, globalement et par culture |
 | `src/crop_recommendation_tp/drift.py` | Commande `drift` : compare les données aux lignes d'entraînement du champion (Evidently) |
 | `data/raw/crop_recommendation.csv.dvc` | Étiquette DVC des données : empreinte md5 et taille |
 | `data/raw/crop_recommendation.csv` | Données (2 200 parcelles), gérées par DVC et ignorées par Git |
@@ -288,6 +290,31 @@ uv run dvc checkout --force            # revenir à la version enregistrée
 - Evidently est dans le groupe de dépendances `monitoring`, installé par `uv sync` mais absent de l'image de l'API (`--no-default-groups`).
 - Evidently 0.7 ne fonctionne pas avec pandas 3 : le projet utilise pandas 2 (`pandas>=2.3,<3`).
 
+### Adéquation et réentraînement
+
+`uv run evaluate` note le champion sur le fichier de données (l'année 2), avec la culture qui a réussi : exactitude globale et par culture. Il se termine avec le code 1 si le modèle est inadapté (seuils dans `config/config.yaml`, rubrique `evaluation` : 95 % au global, 90 % par culture).
+
+| Année 2 | `drift` | `evaluate` |
+| --- | --- | --- |
+| `normale` | pas de dérive | adapté (99,8 %) |
+| `chaude` | dérive de `temperature` | adapté (99,7 %) |
+| `seche` | dérive de `rainfall` | inadapté (92,3 % ; blackgram 0 %) |
+| `cultures` | pas de dérive | inadapté (98,0 % ; maize 69,9 %) |
+
+Si le candidat a été entraîné sur d'autres données que le champion (tags `data_md5` différents), leurs scores de validation croisée ne se comparent plus. `promote` relit alors, dans le cache DVC, les données de chacun et compare les deux modèles sur les lignes d'entraînement du candidat que le champion n'a jamais vues : le champion les prédit directement, le candidat en validation croisée (`cross_val_predict`). Le jeu de test n'est pas utilisé.
+
+```bash
+uv run new-year --scenario cultures                 # 43 parcelles de riz deviennent du maïs
+uv run evaluate                                     # → Modèle inadapté (maize : 69.9%)
+uv run dvc add data/raw/crop_recommendation.csv
+uv run dvc push
+git commit -am "Données : récoltes de l'année 2"
+uv run train
+uv run promote    # → 195 lignes : candidat 0.9933, champion 0.8953.
+```
+
+Les anciennes données doivent être dans le cache DVC du poste : sinon, `uv run dvc fetch --all-commits`. Démarche complète, mise en service et retour arrière : manuel, étape 17.
+
 ## Tests et qualité du code
 
 ```bash
@@ -301,12 +328,13 @@ uv run ruff format --check .  # mise en forme
 | `tests/test_validation.py` | 9 | Règles du schéma : colonnes, types, valeurs manquantes, bornes, cultures autorisées |
 | `tests/test_data.py` | 4 | Variables explicatives, découpage stratifié et reproductible, plis de validation croisée |
 | `tests/test_train.py` | 1 | `train` et `tune` donnent le même score pour les mêmes réglages |
-| `tests/test_promote.py` | 11 | Règle de promotion, dans tous les cas du tableau ci-dessus |
+| `tests/test_promote.py` | 14 | Règle de promotion, dans tous les cas du tableau ci-dessus, et à données différentes : concept drift, nouvelles parcelles, anciennes données absentes du cache |
 | `tests/test_api.py` | 12 | Routes `/health` et `/predict`, erreurs 422, comptage des requêtes, démarrage sans champion |
 | `tests/test_metrics.py` | 4 | Mesures publiées pour Prometheus : lecture, séries à 0 dès le démarrage, port réglable |
 | `tests/test_new_year.py` | 12 | Scénarios de l'année 2 : seule la mesure visée change, bornes du schéma, année 1 intacte, pas de cumul |
 | `tests/test_reference.py` | 3 | Version des données relue dans le cache DVC, absente du cache, empreinte enregistrée ou non |
 | `tests/test_drift.py` | 3 | Pas de dérive sur des données de même origine, dérive d'une seule variable, aucun champion |
+| `tests/test_evaluate.py` | 5 | Exactitude globale et par culture, seuils d'adéquation, aucun champion |
 
 Les tests utilisent de petits tableaux fabriqués et une base MLflow SQLite temporaire (fixture `config` de `tests/conftest.py`) : ils s'exécutent sans les données, sans Docker et sans serveur MLflow.
 

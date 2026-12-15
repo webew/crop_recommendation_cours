@@ -16,6 +16,9 @@ monitoring:
     drift_method: ks # test de Kolmogorov-Smirnov, variable par variable
     drift_threshold: 0.05 # dérive si la p-value est inférieure
     drift_share: 0.1 # part de variables en dérive qui déclenche l'alerte : 1 sur 7 suffit
+evaluation:
+    min_accuracy: 0.95 # exactitude minimale du champion sur les nouvelles données
+    min_crop_accuracy: 0.9 # et pour chaque culture : un score global peut cacher un problème local
 model:
     params:
         n_estimators: 200
