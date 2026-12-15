@@ -22,6 +22,7 @@ promote = "crop_recommendation_tp.promote:main"
 simulate = "crop_recommendation_tp.simulate:main"
 drift = "crop_recommendation_tp.drift:main"
 drift-prod = "crop_recommendation_tp.drift_prod:main"
+harvest = "crop_recommendation_tp.harvest:main"
 
 [build-system]
 requires = ["uv_build>=0.11.29,<0.14.0"]

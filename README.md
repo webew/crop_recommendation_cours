@@ -45,6 +45,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `etape-16` | Stockage objet (S3) | Garage sur le serveur ; DVC envoie les données dans un bucket S3, par tunnel SSH ; le bucket est sauvegardé chaque nuit (rclone) | |
 | `etape-17` | Surveillance du service | mesures de l'API ; `deploy/surveillance/` : Prometheus, Grafana et node-exporter, tableau de bord et cinq alertes testées | |
 | `etape-18` | Dérive en production | chaque nuit, le serveur compare les requêtes aux données du champion (lues dans S3) ; rapport dans MLflow, deux alertes | |
+| `etape-19` | Réentraîner sur de nouvelles données | `uv run harvest` (bilan d'une saison : concept drift) ; `promote` compare les modèles à données égales quand les données ont changé | |
 
 ## Contenu
 
@@ -60,6 +61,7 @@ Les essais MLflow ne sont pas suivis par Git : ils sont conservés d'une étape 
 | `src/crop_recommendation_tp/tune.py` | Commande `tune` : recherche des hyperparamètres |
 | `src/crop_recommendation_tp/train.py` | Commande `train` : entraînement et évaluation du modèle |
 | `src/crop_recommendation_tp/promote.py` | Commande `promote` : choix du modèle champion |
+| `src/crop_recommendation_tp/harvest.py` | Commande `harvest` : bilan d'une saison, nouvelle version étiquetée des données (manuel, étape 19) |
 | `src/crop_recommendation_tp/api.py` | API de prédiction, qui sert le modèle champion |
 | `src/crop_recommendation_tp/monitoring.py` | Journal des requêtes de l'API : écriture et lecture |
 | `src/crop_recommendation_tp/drift_prod.py` | Commande `drift-prod` : la dérive, mesurée sur le serveur (manuel, étape 18) |
@@ -223,6 +225,21 @@ uv run promote    # compare le dernier candidat au champion
 | Score inférieur ou égal à celui du champion | Champion conservé |
 | Score strictement supérieur, ou champion sans score | Nouvelle version, qui reçoit l'alias `champion` |
 
+### Nouvelles données
+
+Si le candidat a été entraîné sur d'autres données que le champion (tags `data_md5` différents), leurs scores de validation croisée ne se comparent plus. `promote` relit alors, dans le cache DVC, les données de chacun et compare les deux modèles sur les lignes d'entraînement du candidat que le champion n'a jamais vues : le champion les prédit directement, le candidat en validation croisée (`cross_val_predict`). Le jeu de test n'est pas utilisé.
+
+```bash
+uv run harvest                                      # bilan de la saison : 43 parcelles de riz deviennent du maïs
+uv run dvc add data/raw/crop_recommendation.csv
+uv run dvc push
+git commit -am "Données : bilan de la saison"
+uv run train
+uv run promote    # → 195 lignes : candidat 0.9933, champion 0.8953.
+```
+
+Les anciennes données doivent être dans le cache DVC du poste : sinon, `uv run dvc fetch --all-commits`. Démarche complète, mise en service et retour arrière : manuel, étape 19.
+
 Le nom du modèle et celui de l'alias se trouvent dans la section `mlflow` de `config/config.yaml`.
 
 Dans l'interface MLflow, l'alias se voit dans *Model registry* (barre de navigation de gauche), colonne *Aliased versions*. L'onglet *Models* d'une expérience liste les modèles enregistrés par les runs : ils n'ont jamais d'alias.
@@ -321,7 +338,8 @@ uv run ruff format --check .  # mise en forme
 | `tests/test_validation.py` | 9 | Règles du schéma : colonnes, types, valeurs manquantes, bornes, cultures autorisées |
 | `tests/test_data.py` | 4 | Variables explicatives, découpage stratifié et reproductible, plis de validation croisée |
 | `tests/test_train.py` | 1 | `train` et `tune` donnent le même score pour les mêmes réglages |
-| `tests/test_promote.py` | 11 | Règle de promotion, dans tous les cas du tableau ci-dessus |
+| `tests/test_promote.py` | 14 | Règle de promotion, dans tous les cas du tableau ci-dessus, et à données différentes : concept drift, nouvelles parcelles, anciennes données absentes du cache |
+| `tests/test_harvest.py` | 3 | Bilan de la saison : seules les parcelles de riz sous la limite de pluie changent, une seule fois |
 | `tests/test_api.py` | 13 | Routes `/health` et `/predict`, erreurs 422, comptage des requêtes, démarrage sans champion |
 | `tests/test_drift_prod.py` | 4 | Dérive sur le serveur : détection, minimum de requêtes, fenêtre, données non enregistrées |
 | `tests/test_metrics.py` | 4 | Mesures publiées pour Prometheus : lecture, séries à 0 dès le démarrage, port réglable |
@@ -390,4 +408,5 @@ Après un push sur `main`, le job `deploy` se connecte au serveur par SSH et y l
 | `FileNotFoundError: 'config/config.yaml'` | Le notebook ne tourne pas depuis la racine du projet | Redémarrer le noyau et relancer toutes les cellules |
 | `FileNotFoundError: … crop_recommendation.csv` après `git checkout etape-2` | Données retirées de Git, stockage DVC absent | Section « Première mise en place » |
 | `Some of the cache files do not exist` lors de `dvc pull` | Stockage DVC absent sur ce poste | Section « Première mise en place » |
+| `promote` : `Données … absentes du cache DVC` | Le champion a été entraîné sur une version des données jamais téléchargée sur ce poste | `uv run dvc fetch --all-commits`, puis `uv run promote` |
 | `Could not connect to the endpoint URL` ou `Unable to locate credentials` lors de `dvc pull` (étape 16 et après) | Tunnel vers le serveur fermé, ou identifiants S3 absents | Manuel, étape 16, manipulation 4 ; ou `uv run dvc pull -r local_storage` |
