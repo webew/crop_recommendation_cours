@@ -11,6 +11,10 @@ updates:
           # une seule PR pour toutes les mises à jour mineures et correctives
           python-mineures:
               update-types: ["minor", "patch"]
+      ignore:
+          # Evidently 0.7 ne fonctionne pas avec pandas 3 (voir pyproject.toml)
+          - dependency-name: "pandas"
+            update-types: ["version-update:semver-major"]
 
     # Images de base des Dockerfile (python:3.13-slim, uv)
     - package-ecosystem: "docker"
