@@ -3873,8 +3873,8 @@ Un groupement d'agriculteurs veut un outil qui indique la culture la mieux adapt
 
 Chaque année, après les récoltes, le groupement publie un fichier : les relevés de chaque parcelle et la culture qui s'y est révélée la mieux adaptée. Le modèle en service a appris sur le fichier de l'année 1. Quand le fichier de l'année 2 arrive, on se pose deux questions :
 
-1. **Les mesures ont-elles changé ?** On compare les relevés de l'année 2 à ceux qui ont servi à l'entraînement : c'est la **dérive des données** (*data drift*, diapo 13). C'est cette étape.
-2. **Le modèle est-il toujours bon ?** On le teste sur les cultures de l'année 2. S'il reste au-dessus d'un seuil fixé à l'avance, on le garde. Sinon, on le réentraîne avec les nouvelles données. Ce contrôle détecte aussi le cas où les mesures n'ont pas changé mais la bonne culture, si (*concept drift*, diapo 14). C'est l'**adéquation du modèle** : l'étape 17.
+1. **Les mesures ont-elles changé ?** On compare les relevés de l'année 2 à ceux qui ont servi à l'entraînement : c'est la **dérive des données** (*data drift*, diapo 14). C'est cette étape.
+2. **Le modèle est-il toujours bon ?** On le teste sur les cultures de l'année 2. S'il reste au-dessus d'un seuil fixé à l'avance, on le garde. Sinon, on le réentraîne avec les nouvelles données. Ce contrôle détecte aussi le cas où les mesures n'ont pas changé mais la bonne culture, si (*concept drift*, diapo 15). C'est l'**adéquation du modèle** : l'étape 17.
 
 Les deux réponses ne vont pas toujours ensemble, et c'est tout l'intérêt de les séparer. Les quatre scénarios de `new-year` remplissent les quatre cases :
 
@@ -3920,7 +3920,7 @@ Il n'y a pas de vraies récoltes de l'année 2. La commande `new-year` les fabri
 | `normale` | une année ordinaire : chaque mesure climatique varie un peu (1 % en moyenne) |
 | `chaude` | 2 °C de plus sur chaque parcelle |
 | `seche` | 30 % de pluie en moins |
-| `cultures` | les mêmes mesures, mais des restrictions d'eau d'irrigation ont fait échouer le riz sous 230 mm de pluie ; le maïs y a réussi (diapo 14) |
+| `cultures` | les mêmes mesures, mais des restrictions d'eau d'irrigation ont fait échouer le riz sous 230 mm de pluie ; le maïs y a réussi (diapo 15) |
 
 Pour `chaude` et `seche`, la culture de chaque parcelle ne change pas. C'est une simplification : une année plus sèche ferait sans doute aussi changer la culture qui réussit. Seul `cultures` change la bonne réponse.
 
@@ -4155,7 +4155,7 @@ Ne faites pas `dvc add` à cette étape : faut-il garder l'année 2, et réentra
 ### À observer
 
 - **`drift` ne dit pas si le modèle se trompe.** L'année chaude et l'année sèche sont toutes les deux en dérive, avec le même verdict. Le modèle les traite-t-il aussi bien l'une que l'autre ? `drift` ne regarde que les mesures : il ne peut pas répondre. C'est la question de l'étape 17.
-- **Le concept drift est invisible.** Année `cultures` : aucune alerte, alors que le riz a échoué sur 43 parcelles. Les mesures n'ont pas changé, seule la bonne réponse a changé (diapo 14). Seules les récoltes le révèlent.
+- **Le concept drift est invisible.** Année `cultures` : aucune alerte, alors que le riz a échoué sur 43 parcelles. Les mesures n'ont pas changé, seule la bonne réponse a changé (diapo 15). Seules les récoltes le révèlent.
 - **Des p-values de 1** pour les variables inchangées : ce sont les mêmes parcelles, avec les mêmes mesures. Avec de vraies nouvelles parcelles, elles seraient plus basses, sans descendre sous 0,05 en temps normal.
 
 ### Pièges fréquents
@@ -4206,7 +4206,7 @@ Non : il compare les mesures, et elles n'ont pas changé. Le concept drift chang
 
 ### Pourquoi cette étape
 
-L'étape 16 dit si les mesures ont changé. Elle ne dit pas si le modèle se trompe : l'année chaude et l'année sèche dérivent toutes les deux, et l'année `cultures` ne dérive pas du tout, alors que le riz y a échoué sur 43 parcelles (*concept drift*, diapo 14).
+L'étape 16 dit si les mesures ont changé. Elle ne dit pas si le modèle se trompe : l'année chaude et l'année sèche dérivent toutes les deux, et l'année `cultures` ne dérive pas du tout, alors que le riz y a échoué sur 43 parcelles (*concept drift*, diapo 15).
 
 Pour savoir si le modèle trouve encore les bonnes cultures, il faut **la bonne réponse**. Les récoltes de l'année 2 la donnent : pour chaque parcelle, la culture qui a réussi. Cette étape note le champion sur l'année 2, remplit le tableau de l'étape 16, puis, si le modèle est inadapté, referme la boucle du cycle de vie : on versionne l'année 2 avec DVC, on réentraîne, on promeut, et l'API sert le nouveau modèle.
 
@@ -4348,7 +4348,7 @@ La moyenne porte sur les cultures présentes dans ces lignes. Sans `labels`, une
 
 **1. Mettre à jour le `main` de votre fork**, ouvrir les tunnels et régler `MLFLOW_TRACKING_URI`, comme à l'étape 16 (manipulations 1 et 2).
 
-**2. Noter la réponse actuelle**, pour la parcelle de la diapo 14 :
+**2. Noter la réponse actuelle**, pour la parcelle de la diapo 15 :
 
 ```bash
 curl -X POST https://<votre domaine>/predict -H "Content-Type: application/json" \
