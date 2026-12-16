@@ -1,0 +1,70 @@
+# Surveillance sur le poste : Prometheus et Grafana branchés sur la pile locale (compose.yaml, étape 10).
+# Version locale de compose.yaml (étape 15), sans serveur ni tunnel :
+#   - Prometheus lit les mesures de l'API locale (service « api », port 8002) ;
+#   - pas de node-exporter : il mesure le disque d'un serveur ;
+#   - pas d'alertes sur le disque ni les sauvegardes (alertes.local.yml).
+#
+# Depuis la racine du dépôt, la pile locale démarrée :
+#   docker compose -f deploy/surveillance/compose.local.yaml up -d --wait
+# Grafana : http://127.0.0.1:3000 (consultation sans compte ; compte admin / admin pour modifier)
+# Prometheus : http://127.0.0.1:9090/targets
+# Arrêt : docker compose -f deploy/surveillance/compose.local.yaml down -v
+
+name: surveillance-locale
+
+services:
+    prometheus:
+        image: prom/prometheus:v3.17.0
+        volumes:
+            - ./prometheus/prometheus.local.yml:/etc/prometheus/prometheus.yml:ro
+            - ./prometheus/alertes.local.yml:/etc/prometheus/alertes.local.yml:ro
+            - prometheus_data:/prometheus
+        ports:
+            - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+        networks:
+            - default # être joint par grafana
+            - crop # joindre l'API de la pile locale
+        healthcheck:
+            test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:9090/-/healthy"]
+            interval: 10s
+            retries: 5
+
+    grafana:
+        image: grafana/grafana:13.4.0
+        depends_on:
+            prometheus:
+                condition: service_healthy
+        environment:
+            # Sur le poste seulement (127.0.0.1) : un mot de passe simple suffit, et la consultation se fait sans compte.
+            GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+            GF_AUTH_ANONYMOUS_ENABLED: "true"
+            GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+            GF_USERS_DEFAULT_LANGUAGE: fr-FR
+            GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/crop.json
+            GF_ANALYTICS_REPORTING_ENABLED: "false"
+            GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+            GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+            GF_PLUGINS_PREINSTALL_DISABLED: "true"
+        volumes:
+            # Les mêmes fichiers que sur le serveur : source de données et tableau de bord.
+            - ./grafana/provisioning:/etc/grafana/provisioning:ro
+            - ./grafana/dashboards:/etc/grafana/dashboards:ro
+            - grafana_data:/var/lib/grafana
+        ports:
+            - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+        healthcheck:
+            test: ["CMD", "wget", "-qO", "/dev/null", "http://localhost:3000/api/health"]
+            interval: 10s
+            start_period: 60s
+            retries: 5
+
+networks:
+    crop:
+        external: true
+        # Le réseau de la pile locale : <dossier du dépôt>_default. Dépôt cloné sous un autre nom :
+        # CROP_RESEAU=<nom>_default docker compose -f deploy/surveillance/compose.local.yaml up -d --wait
+        name: ${CROP_RESEAU:-crop_recommendation_cours_default}
+
+volumes:
+    prometheus_data:
+    grafana_data:
