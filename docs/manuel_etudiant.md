@@ -4096,7 +4096,7 @@ export MLFLOW_TRACKING_URI=http://127.0.0.1:5002   # PowerShell : $env:MLFLOW_TR
 uv run dvc pull                                     # l'année 1, dans le cache DVC
 ```
 
-Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel ni variable.
+Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel ni variable. Seule différence : depuis l'étape 14, le stockage DVC par défaut est Garage, sur le serveur. Sans lui, ajoutez `-r local_storage` aux commandes DVC qui échangent avec un stockage (`uv run dvc pull -r local_storage`, `uv run dvc fetch --all-commits -r local_storage`) : c'est le stockage de l'étape 2, à côté du dépôt.
 
 **3. Avant l'année 2** :
 
@@ -4163,7 +4163,8 @@ Ne faites pas `dvc add` à cette étape : faut-il garder l'année 2, et réentra
 | Symptôme | Cause | Solution |
 | --- | --- | --- |
 | `ImportError: cannot import name 'infer_dtype_from_object'` | pandas 3 installé avec Evidently 0.7 | `uv sync` (le verrou impose pandas 2) |
-| `Données … absentes du cache DVC` | l'année 1 jamais téléchargée sur ce poste | `uv run dvc pull` (tunnel vers Garage ouvert) ; pour une version plus ancienne : `uv run dvc fetch --all-commits` |
+| `Données … absentes du cache DVC` | l'année 1 jamais téléchargée sur ce poste | `uv run dvc pull` (tunnel vers Garage ouvert) ; pour une version plus ancienne : `uv run dvc fetch --all-commits` ; sans serveur, ajouter `-r local_storage` |
+| `dvc pull` ou `dvc push` : `Connection refused` sur le port 3900 | tunnel vers Garage fermé, ou pas de serveur | rouvrir le tunnel ; sans serveur, ajouter `-r local_storage` |
 | `Données du champion non enregistrées par DVC` | le champion a été entraîné sur un fichier modifié (`data_md5` finit par `-modified`) | remettre le fichier (`uv run dvc checkout --force`), puis `uv run train` et `uv run promote` |
 | `Connection refused` sur le port 5002 | tunnel fermé | manipulation 2 |
 | `drift` compare toujours la même année | `new-year` relancé : il repart de l'année 1 à chaque fois | c'est voulu : le dernier scénario lancé remplace le précédent |
@@ -4242,7 +4243,7 @@ Elle corrige aussi un piège de `promote`. Depuis l'étape 8, il compare deux sc
 - L'étape 16 faite : champion entraîné sur des données enregistrées par DVC, année 1 dans le cache DVC, MLflow joignable.
 - Les étapes 12 à 14 faites pour la mise en service : MLflow sur le serveur, joint par le tunnel, et données dans Garage.
 
-Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel, et `docker compose restart api` sur le poste.
+Sans serveur, tout fonctionne aussi avec le MLflow local de l'étape 10 : mêmes commandes, sans tunnel, et `docker compose restart api` sur le poste. Pour DVC, ajoutez `-r local_storage` (comme à l'étape 16) : à la manipulation 5, `uv run dvc push -r local_storage` range l'année 2 dans le stockage de l'étape 2, au lieu de Garage.
 
 ### Passer à l'étape
 
@@ -4456,7 +4457,7 @@ Dans MLflow, page du modèle `crop-recommendation`, remettez l'alias `champion` 
 | Symptôme | Cause | Solution |
 | --- | --- | --- |
 | `evaluate` : `program not found` | environnement non mis à jour | `uv sync` |
-| `Données … absentes du cache DVC` | anciennes données jamais téléchargées sur ce poste | `uv run dvc fetch --all-commits` (tunnel vers Garage ouvert), puis `uv run promote` |
+| `Données … absentes du cache DVC` | anciennes données jamais téléchargées sur ce poste | `uv run dvc fetch --all-commits` (tunnel vers Garage ouvert ; sans serveur, `-r local_storage`), puis `uv run promote` |
 | `Données du candidat ou du champion non enregistrées par DVC` | `train` lancé avant `dvc add` : `data_md5` finit par `-modified` | `uv run dvc add …`, commit, puis `uv run train` et `uv run promote` |
 | L'API répond encore `rice` | API pas redémarrée depuis la promotion, ou `git push` fait **avant** `promote` | `docker compose restart api` sur le serveur |
 | Un collègue ne trouve pas l'année 2 (`dvc pull` : `missing`) | `dvc push` oublié | `uv run dvc push` |
