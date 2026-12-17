@@ -17,7 +17,6 @@ Le détail de chaque commande (ce qu'elle fait, le code qui l'implémente) est d
 - **Git**, **uv** et **Docker** (Docker Desktop lancé sous Windows et macOS).
 - Les ports **5001** (MLflow) et **8000** (API) libres.
 - Une identité Git (`git config --global user.name` et `user.email`), pour le commit du temps 3.
-- Le fichier **`crop_recommendation_cours_storage.zip`**, fourni par le formateur : le stockage des données.
 
 Les commandes sont écrites pour **bash** (macOS, Linux, Git Bash). Quand **PowerShell** diffère, la variante est donnée en commentaire.
 
@@ -31,12 +30,12 @@ cd crop_recommendation_cours
 uv sync
 ```
 
-**Les données de l'année 1.** Git ne contient pas les données, seulement leur fiche (`data/raw/crop_recommendation.csv.dvc`). Les données sont dans un stockage partagé, d'où on les récupère avec DVC. En entreprise, ce stockage serait sur un serveur (S3, étape 14) ; ici, un dossier à côté du dépôt le simule : `crop_recommendation_cours_storage`, fourni en zip.
+**Les données de l'année 1.** Git ne contient pas les données, seulement leur fiche (`data/raw/crop_recommendation.csv.dvc`). Les données sont dans un stockage partagé, d'où on les récupère avec DVC. En entreprise, ce stockage serait sur un serveur (S3, étape 14) ; ici, un dossier à côté du dépôt le simule : `crop_recommendation_cours_storage`. Il est fourni dans le dépôt, en zip : `data/crop_recommendation_cours_storage.zip`.
 
-Placez le zip **à côté** du dossier `crop_recommendation_cours` (dans le dossier parent), puis, depuis le dépôt :
+Décompressez-le **à côté** du dossier `crop_recommendation_cours` (dans le dossier parent), puis récupérez les données. Depuis le dépôt :
 
 ```bash
-uv run python -m zipfile -e ../crop_recommendation_cours_storage.zip ..   # crée ../crop_recommendation_cours_storage
+uv run python -m zipfile -e data/crop_recommendation_cours_storage.zip ..   # crée ../crop_recommendation_cours_storage
 uv run dvc pull -r local_storage   # → 1 file fetched and 1 file added
 uv run dvc status                  # → Data and pipelines are up to date.
 git status                         # → rien à commiter : c'est bien le fichier du dépôt
